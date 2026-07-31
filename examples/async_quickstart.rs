@@ -1,4 +1,4 @@
-use openai_codex::{AsyncCodex, CodexConfig, Result};
+use codex_sdk_rs::{AsyncCodex, CodexConfig, Result};
 
 #[tokio::main]
 async fn main() -> Result<()> {

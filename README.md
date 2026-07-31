@@ -1,8 +1,8 @@
 # OpenAI Codex SDK for Rust
 
 [![CI](https://github.com/jimmystridh/codex-sdk-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/jimmystridh/codex-sdk-rs/actions/workflows/ci.yml)
-[![crates.io](https://img.shields.io/crates/v/openai-codex.svg)](https://crates.io/crates/openai-codex)
-[![docs.rs](https://docs.rs/openai-codex/badge.svg)](https://docs.rs/openai-codex)
+[![crates.io](https://img.shields.io/crates/v/codex-sdk-rs.svg)](https://crates.io/crates/codex-sdk-rs)
+[![docs.rs](https://docs.rs/codex-sdk-rs/badge.svg)](https://docs.rs/codex-sdk-rs)
 
 An async-first Rust port of the public
 [`openai-codex` Python SDK](https://github.com/openai/codex/tree/main/sdk/python).
@@ -17,7 +17,7 @@ It is not an official OpenAI Rust package.
 ## Installation
 
 ```bash
-cargo add openai-codex
+cargo add codex-sdk-rs
 ```
 
 ## Requirements
@@ -35,7 +35,7 @@ should explicitly manage and pin the CLI version.
 The default `blocking` feature provides the API closest to Python:
 
 ```rust,no_run
-use openai_codex::{Codex, Result};
+use codex_sdk_rs::{Codex, Result};
 
 fn main() -> Result<()> {
     let codex = Codex::with_defaults()?;
@@ -49,7 +49,7 @@ fn main() -> Result<()> {
 ## Async quickstart
 
 ```rust,no_run
-use openai_codex::{AsyncCodex, Result};
+use codex_sdk_rs::{AsyncCodex, Result};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -65,7 +65,7 @@ Disable the blocking facade for async-only applications:
 
 ```toml
 [dependencies]
-openai-codex = { version = "0.1", default-features = false }
+codex-sdk-rs = { version = "0.1", default-features = false }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tokio-stream = "0.1"
 ```
@@ -75,7 +75,7 @@ tokio-stream = "0.1"
 Plain strings are shorthand for text input. Mixed inputs use `InputItem`:
 
 ```rust,no_run
-use openai_codex::{
+use codex_sdk_rs::{
     AsyncCodex, InputItem, ReasoningEffort, Result, Sandbox, TurnOptions,
 };
 
@@ -115,7 +115,7 @@ Python keyword arguments map to Rust option structs:
 collected:
 
 ```rust,no_run
-use openai_codex::{AsyncCodex, NotificationPayload, Result};
+use codex_sdk_rs::{AsyncCodex, NotificationPayload, Result};
 use tokio_stream::StreamExt;
 
 #[tokio::main]

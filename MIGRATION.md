@@ -19,7 +19,7 @@ with Codex() as codex:
 Rust:
 
 ```rust,no_run
-use openai_codex::{Codex, Result};
+use codex_sdk_rs::{Codex, Result};
 
 fn main() -> Result<()> {
     let codex = Codex::with_defaults()?;
@@ -67,7 +67,7 @@ Python defaults are preserved:
 Example:
 
 ```rust,no_run
-use openai_codex::{
+use codex_sdk_rs::{
     ApprovalMode, AsyncCodex, Personality, Result, Sandbox, ThreadStartOptions,
 };
 

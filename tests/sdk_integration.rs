@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 #[cfg(feature = "blocking")]
-use openai_codex::{Account, Codex, NotificationPayload};
-use openai_codex::{
+use codex_sdk_rs::{Account, Codex, NotificationPayload};
+use codex_sdk_rs::{
     ApprovalMode, AsyncCodex, CodexConfig, Error, InputItem, Personality, ReasoningEffort, Sandbox,
     ThreadForkOptions, ThreadListOptions, ThreadResumeOptions, ThreadSource, ThreadStartOptions,
     TurnOptions, TurnStatus,
@@ -364,7 +364,7 @@ async fn protocol_errors_and_wrong_login_variants_are_typed() {
     assert!(matches!(
         codex.models().await,
         Err(Error::JsonRpc(error))
-            if error.kind == openai_codex::JsonRpcErrorKind::InvalidParams
+            if error.kind == codex_sdk_rs::JsonRpcErrorKind::InvalidParams
                 && error.data == Some(serde_json::json!({"field":"includeHidden"}))
     ));
     codex.close().await.unwrap();
@@ -489,7 +489,7 @@ async fn list_options_and_device_cancel_serialize_exactly() {
     let device = codex.login_chatgpt_device_code().await.unwrap();
     assert_eq!(
         device.cancel().await.unwrap().status,
-        openai_codex::CancelLoginAccountStatus::Canceled
+        codex_sdk_rs::CancelLoginAccountStatus::Canceled
     );
     codex.close().await.unwrap();
 

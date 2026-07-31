@@ -1,4 +1,4 @@
-use openai_codex::{Codex, Result};
+use codex_sdk_rs::{Codex, Result};
 
 fn main() -> Result<()> {
     let codex = Codex::with_defaults()?;

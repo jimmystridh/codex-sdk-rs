@@ -1,7 +1,7 @@
-use openai_codex::{AsyncCodex, CodexConfig};
+use codex_sdk_rs::{AsyncCodex, CodexConfig};
 
 #[cfg(feature = "integration-tests")]
-use openai_codex::{ApprovalMode, Sandbox, ThreadStartOptions, TurnStatus};
+use codex_sdk_rs::{ApprovalMode, Sandbox, ThreadStartOptions, TurnStatus};
 #[cfg(feature = "integration-tests")]
 use std::time::Duration;
 

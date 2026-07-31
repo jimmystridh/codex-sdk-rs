@@ -1,12 +1,12 @@
 [package]
-name = "openai-codex"
+name = "codex-sdk-rs"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Rust SDK for the OpenAI Codex app server"
 authors = ["Jimmy Stridh"]
 license = "Apache-2.0"
-documentation = "https://docs.rs/openai-codex"
+documentation = "https://docs.rs/codex-sdk-rs"
 homepage = "https://github.com/jimmystridh/codex-sdk-rs"
 repository = "https://github.com/jimmystridh/codex-sdk-rs"
 readme = "README.md"
