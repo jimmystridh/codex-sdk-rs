@@ -1,0 +1,6 @@
+/target/
+/.firecrawl/
+*.profraw
+coverage/
+__pycache__/
+*.pyc

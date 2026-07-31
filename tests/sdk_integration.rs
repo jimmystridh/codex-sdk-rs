@@ -1,0 +1,503 @@
+use std::ffi::OsString;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+#[cfg(feature = "blocking")]
+use openai_codex::{Account, Codex, NotificationPayload};
+use openai_codex::{
+    ApprovalMode, AsyncCodex, CodexConfig, Error, InputItem, Personality, ReasoningEffort, Sandbox,
+    ThreadForkOptions, ThreadListOptions, ThreadResumeOptions, ThreadSource, ThreadStartOptions,
+    TurnOptions, TurnStatus,
+};
+use pretty_assertions::assert_eq;
+use serde_json::Value;
+use tempfile::TempDir;
+
+struct MockRuntime {
+    _temp: TempDir,
+    capture: PathBuf,
+    config: CodexConfig,
+}
+
+impl MockRuntime {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let capture = temp.path().join("capture.jsonl");
+        fs::write(&capture, "").unwrap();
+        let script =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_app_server.py");
+        let mut config = CodexConfig {
+            launch_args_override: Some(vec![
+                OsString::from("uv"),
+                OsString::from("run"),
+                OsString::from("--no-project"),
+                OsString::from("python"),
+                script.into_os_string(),
+            ]),
+            cwd: Some(temp.path().into()),
+            ..CodexConfig::default()
+        };
+        config.env.insert(
+            "MOCK_CODEX_CAPTURE".into(),
+            capture.clone().into_os_string(),
+        );
+        Self {
+            _temp: temp,
+            capture,
+            config,
+        }
+    }
+
+    fn messages(&self) -> Vec<Value> {
+        fs::read_to_string(&self.capture)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn with_env(mut self, key: &str, value: &str) -> Self {
+        self.config.env.insert(key.into(), value.into());
+        self
+    }
+}
+
+fn assert_async_wire_contract(messages: &[Value]) {
+    let thread_start = messages
+        .iter()
+        .find(|message| message["method"] == "thread/start")
+        .unwrap();
+    assert_eq!(thread_start["params"]["approvalPolicy"], "on-request");
+    assert_eq!(thread_start["params"]["approvalsReviewer"], "auto_review");
+    assert_eq!(thread_start["params"]["sandbox"], "workspace-write");
+
+    let turn_start = messages
+        .iter()
+        .find(|message| message["method"] == "turn/start")
+        .unwrap();
+    assert_eq!(turn_start["params"]["approvalPolicy"], "never");
+    assert!(turn_start["params"].get("approvalsReviewer").is_none());
+    assert_eq!(
+        turn_start["params"]["sandboxPolicy"],
+        serde_json::json!({"networkAccess": false, "type": "readOnly"})
+    );
+    assert_eq!(turn_start["params"]["input"][1]["type"], "localImage");
+}
+
+#[tokio::test]
+async fn async_lifecycle_options_and_result_collection_match_python_sdk() {
+    let runtime = MockRuntime::new();
+    let codex = AsyncCodex::connect(runtime.config.clone()).await.unwrap();
+    assert_eq!(
+        codex
+            .metadata()
+            .unwrap()
+            .server_info
+            .unwrap()
+            .version
+            .as_deref(),
+        Some("0.146.0")
+    );
+
+    let thread = codex
+        .thread_start_with(&ThreadStartOptions {
+            approval_mode: ApprovalMode::AutoReview,
+            model: Some("mock".into()),
+            personality: Some(Personality::Pragmatic),
+            sandbox: Some(Sandbox::WorkspaceWrite),
+            thread_source: Some(ThreadSource::User),
+            ..ThreadStartOptions::default()
+        })
+        .await
+        .unwrap();
+    let result = thread
+        .run_with(
+            vec![
+                InputItem::text("hello"),
+                InputItem::local_image("/tmp/image.png"),
+                InputItem::skill("review", "/tmp/SKILL.md"),
+            ],
+            &TurnOptions {
+                approval_mode: Some(ApprovalMode::DenyAll),
+                effort: Some(ReasoningEffort::High),
+                sandbox: Some(Sandbox::ReadOnly),
+                ..TurnOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.status, TurnStatus::Completed);
+    assert_eq!(result.final_response.as_deref(), Some("reply:hello"));
+    assert_eq!(result.items.len(), 1);
+    assert_eq!(result.usage.unwrap().total.total_tokens, 9);
+
+    thread.set_name("named").await.unwrap();
+    thread.compact().await.unwrap();
+    assert_eq!(
+        thread
+            .read_with_turns(true)
+            .await
+            .unwrap()
+            .thread
+            .turns
+            .len(),
+        1
+    );
+    assert!(thread.read().await.unwrap().thread.turns.is_empty());
+    assert_eq!(codex.thread_list().await.unwrap().data.len(), 1);
+    assert_eq!(codex.models().await.unwrap().data[0].id, "mock");
+    codex.thread_archive(&thread.id).await.unwrap();
+    assert_eq!(
+        codex.thread_unarchive(&thread.id).await.unwrap().id,
+        thread.id
+    );
+    assert_eq!(
+        codex
+            .thread_resume_with(
+                &thread.id,
+                &ThreadResumeOptions {
+                    approval_mode: Some(ApprovalMode::DenyAll),
+                    ..ThreadResumeOptions::default()
+                },
+            )
+            .await
+            .unwrap()
+            .id,
+        thread.id
+    );
+    assert_ne!(
+        codex
+            .thread_fork_with(
+                &thread.id,
+                &ThreadForkOptions {
+                    sandbox: Some(Sandbox::FullAccess),
+                    ..ThreadForkOptions::default()
+                },
+            )
+            .await
+            .unwrap()
+            .id,
+        thread.id
+    );
+
+    codex.close().await.unwrap();
+    let messages = runtime.messages();
+    assert_async_wire_contract(&messages);
+}
+
+#[test]
+#[cfg(feature = "blocking")]
+fn blocking_client_supports_streaming_controls_login_and_account() {
+    let runtime = MockRuntime::new();
+    let codex = Codex::new(runtime.config.clone()).unwrap();
+    codex.login_api_key("sk-test").unwrap();
+    assert!(matches!(
+        codex.account().unwrap().account,
+        Some(Account::ApiKey)
+    ));
+
+    let login = codex.login_chatgpt().unwrap();
+    assert_eq!(login.auth_url(), "https://example.test/login");
+    assert!(login.wait().unwrap().success);
+    assert!(matches!(login.wait(), Err(Error::StreamConsumed)));
+    let device = codex.login_chatgpt_device_code().unwrap();
+    assert_eq!(device.user_code(), "ABCD-EFGH");
+    assert!(device.wait().unwrap().success);
+
+    let thread = codex.thread_start().unwrap();
+    let turn = thread.turn("stream").unwrap();
+    assert_eq!(turn.steer("more").unwrap().turn_id, turn.id());
+    turn.interrupt().unwrap();
+    let events = turn
+        .stream()
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let deltas = events
+        .iter()
+        .filter_map(|event| match &event.payload {
+            NotificationPayload::AgentMessageDelta(delta) => Some(delta.delta.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(deltas.concat(), "reply:stream");
+    assert!(matches!(
+        events.last().unwrap().payload,
+        NotificationPayload::TurnCompleted(_)
+    ));
+
+    assert_eq!(
+        thread.run("phase-less").unwrap().final_response.as_deref(),
+        Some("legacy final")
+    );
+    assert_eq!(
+        thread.run("empty").unwrap().final_response.as_deref(),
+        Some("")
+    );
+    assert_eq!(thread.run("commentary").unwrap().final_response, None);
+
+    codex.logout().unwrap();
+    assert!(codex.account_with_refresh(false).unwrap().account.is_none());
+    codex.close().unwrap();
+}
+
+#[test]
+#[cfg(feature = "blocking")]
+fn blocking_facade_covers_lifecycle_options_and_handle_accessors() {
+    let runtime = MockRuntime::new();
+    let codex = Codex::new(runtime.config.clone()).unwrap();
+    assert_eq!(
+        codex
+            .metadata()
+            .unwrap()
+            .server_info
+            .unwrap()
+            .name
+            .as_deref(),
+        Some("codex-cli")
+    );
+
+    let browser = codex.login_chatgpt().unwrap();
+    assert_eq!(browser.login_id(), "login-browser");
+    assert_eq!(browser.auth_url(), "https://example.test/login");
+    browser.cancel().unwrap();
+    let device = codex.login_chatgpt_device_code().unwrap();
+    assert_eq!(device.login_id(), "login-device");
+    assert_eq!(device.verification_url(), "https://example.test/device");
+    assert_eq!(device.user_code(), "ABCD-EFGH");
+    device.cancel().unwrap();
+
+    let thread = codex
+        .thread_start_with(&ThreadStartOptions::default())
+        .unwrap();
+    assert_eq!(thread.id(), thread.id);
+    thread.read().unwrap();
+    assert_eq!(thread.read_with_turns(true).unwrap().thread.turns.len(), 1);
+    thread.set_name("blocking").unwrap();
+    thread.compact().unwrap();
+    assert_eq!(
+        thread
+            .run_with("with-options", &TurnOptions::default())
+            .unwrap()
+            .final_response
+            .as_deref(),
+        Some("reply:with-options")
+    );
+    let turn = thread
+        .turn_with("handle-run", &TurnOptions::default())
+        .unwrap();
+    assert_eq!(turn.thread_id(), thread.id());
+    assert_eq!(
+        turn.run().unwrap().final_response.as_deref(),
+        Some("reply:handle-run")
+    );
+    drop(thread.turn("drop-without-consuming").unwrap());
+
+    assert!(!codex.thread_list().unwrap().data.is_empty());
+    assert!(
+        !codex
+            .thread_list_with(&ThreadListOptions::default())
+            .unwrap()
+            .data
+            .is_empty()
+    );
+    assert_eq!(codex.thread_resume(thread.id()).unwrap().id, thread.id);
+    assert_eq!(
+        codex
+            .thread_resume_with(thread.id(), &ThreadResumeOptions::default())
+            .unwrap()
+            .id,
+        thread.id
+    );
+    assert_ne!(codex.thread_fork(thread.id()).unwrap().id, thread.id);
+    assert_ne!(
+        codex
+            .thread_fork_with(thread.id(), &ThreadForkOptions::default())
+            .unwrap()
+            .id,
+        thread.id
+    );
+    codex.thread_archive(thread.id()).unwrap();
+    assert_eq!(codex.thread_unarchive(thread.id()).unwrap().id, thread.id);
+    assert_eq!(codex.models().unwrap().data[0].id, "mock");
+    assert_eq!(
+        codex.models_including_hidden(true).unwrap().data[0].id,
+        "mock"
+    );
+    assert_eq!(codex.next_notification().unwrap().method, "warning");
+    codex.close().unwrap();
+    codex.close().unwrap();
+}
+
+#[tokio::test]
+async fn lazy_initialization_is_concurrent_and_failures_leave_client_reusable() {
+    let runtime = MockRuntime::new();
+    let codex = AsyncCodex::new(runtime.config.clone());
+    assert!(matches!(
+        codex.metadata(),
+        Err(Error::InvalidConfiguration(_))
+    ));
+    let (threads, models) = tokio::join!(codex.thread_list(), codex.models());
+    assert!(threads.unwrap().data.is_empty());
+    assert_eq!(models.unwrap().data[0].id, "mock");
+    codex.close().await.unwrap();
+    codex.close().await.unwrap();
+
+    let failing_runtime = MockRuntime::new().with_env("MOCK_CODEX_INVALID_METADATA", "1");
+    let failing = AsyncCodex::new(failing_runtime.config.clone());
+    assert!(matches!(
+        failing.start().await,
+        Err(Error::InvalidResponse {
+            method: "initialize",
+            ..
+        })
+    ));
+    assert!(failing.metadata().is_err());
+    failing.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn protocol_errors_and_wrong_login_variants_are_typed() {
+    let runtime = MockRuntime::new().with_env("MOCK_CODEX_MODEL_ERROR", "1");
+    let codex = AsyncCodex::connect(runtime.config.clone()).await.unwrap();
+    assert!(matches!(
+        codex.models().await,
+        Err(Error::JsonRpc(error))
+            if error.kind == openai_codex::JsonRpcErrorKind::InvalidParams
+                && error.data == Some(serde_json::json!({"field":"includeHidden"}))
+    ));
+    codex.close().await.unwrap();
+
+    let runtime = MockRuntime::new().with_env("MOCK_CODEX_WRONG_LOGIN_TYPE", "1");
+    let codex = AsyncCodex::connect(runtime.config.clone()).await.unwrap();
+    assert!(matches!(
+        codex.login_chatgpt().await,
+        Err(Error::InvalidResponse {
+            method: "account/login/start",
+            ..
+        })
+    ));
+    assert!(matches!(
+        codex.login_chatgpt_device_code().await,
+        Err(Error::InvalidResponse {
+            method: "account/login/start",
+            ..
+        })
+    ));
+    codex.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn interleaved_turns_route_by_turn_id_and_streams_are_single_use() {
+    let runtime = MockRuntime::new();
+    let codex = AsyncCodex::connect(runtime.config.clone()).await.unwrap();
+    let first = codex.thread_start().await.unwrap();
+    let second = codex.thread_start().await.unwrap();
+    let first_turn = first.turn("one").await.unwrap();
+    let second_turn = second.turn("two").await.unwrap();
+
+    let (first_result, second_result) = tokio::join!(first_turn.run(), second_turn.run());
+    assert_eq!(
+        first_result.unwrap().final_response.as_deref(),
+        Some("reply:one")
+    );
+    assert_eq!(
+        second_result.unwrap().final_response.as_deref(),
+        Some("reply:two")
+    );
+    assert!(matches!(first_turn.stream(), Err(Error::StreamConsumed)));
+    codex.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn failures_and_server_approval_requests_are_handled() {
+    let runtime = MockRuntime::new();
+    let codex = AsyncCodex::connect(runtime.config.clone()).await.unwrap();
+    let thread = codex.thread_start().await.unwrap();
+
+    assert!(matches!(
+        thread.run("fail").await,
+        Err(Error::TurnFailed(message)) if message == "mock failure"
+    ));
+    assert_eq!(
+        thread
+            .run("approval")
+            .await
+            .unwrap()
+            .final_response
+            .as_deref(),
+        Some("reply:approval")
+    );
+    codex.close().await.unwrap();
+
+    let approval = runtime
+        .messages()
+        .into_iter()
+        .find(|message| message["id"] == "approval-1" && message.get("method").is_none())
+        .unwrap();
+    assert_eq!(approval["result"]["decision"], "accept");
+}
+
+#[tokio::test]
+async fn approval_callback_errors_become_json_rpc_error_responses() {
+    let mut runtime = MockRuntime::new();
+    runtime.config.approval_handler = Arc::new(|_, _| {
+        Err(Error::InvalidConfiguration(
+            "approval handler rejected request".into(),
+        ))
+    });
+    let codex = AsyncCodex::connect(runtime.config.clone()).await.unwrap();
+    let thread = codex.thread_start().await.unwrap();
+    assert_eq!(
+        thread
+            .run("approval")
+            .await
+            .unwrap()
+            .final_response
+            .as_deref(),
+        Some("reply:approval")
+    );
+    codex.close().await.unwrap();
+
+    let response = runtime
+        .messages()
+        .into_iter()
+        .find(|message| message["id"] == "approval-1" && message.get("method").is_none())
+        .unwrap();
+    assert_eq!(response["error"]["code"], -32603);
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("approval handler rejected request")
+    );
+}
+
+#[tokio::test]
+async fn list_options_and_device_cancel_serialize_exactly() {
+    let runtime = MockRuntime::new();
+    let codex = AsyncCodex::connect(runtime.config.clone()).await.unwrap();
+    codex
+        .thread_list_with(&ThreadListOptions {
+            archived: Some(true),
+            limit: Some(10),
+            ..ThreadListOptions::default()
+        })
+        .await
+        .unwrap();
+    let device = codex.login_chatgpt_device_code().await.unwrap();
+    assert_eq!(
+        device.cancel().await.unwrap().status,
+        openai_codex::CancelLoginAccountStatus::Canceled
+    );
+    codex.close().await.unwrap();
+
+    let messages = runtime.messages();
+    let list = messages
+        .iter()
+        .find(|message| message["method"] == "thread/list")
+        .unwrap();
+    assert_eq!(list["params"]["archived"], true);
+    assert_eq!(list["params"]["limit"], 10);
+}
