@@ -2,6 +2,11 @@
 
 ## Weekly upstream update
 
+For agent-assisted maintenance, invoke the project skill at
+`.agents/skills/sync-codex-upstream` (for example, `$sync-codex-upstream`). It
+expands this checklist into a source-diff, porting, pinning, and verification
+workflow.
+
 1. Check current upstream:
 
    ```bash

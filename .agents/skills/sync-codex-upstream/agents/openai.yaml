@@ -1,0 +1,4 @@
+interface:
+  display_name: "Sync Codex Upstream"
+  short_description: "Update the Rust port to the latest upstream SDK"
+  default_prompt: "Use $sync-codex-upstream to update this Rust port to the latest OpenAI Codex Python SDK."
