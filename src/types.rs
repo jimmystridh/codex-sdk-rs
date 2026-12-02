@@ -148,12 +148,20 @@ forward_compatible_string_enum! {
         Plus = "plus",
         Pro = "pro",
         Prolite = "prolite",
+        Promax = "promax",
         Team = "team",
+        SelfServeBusinessProlite = "self_serve_business_prolite",
         SelfServeBusinessUsageBased = "self_serve_business_usage_based",
         Business = "business",
+        Ent26 = "ent26",
+        EnterpriseCbpAutomation = "enterprise_cbp_automation",
         EnterpriseCbpUsageBased = "enterprise_cbp_usage_based",
         Enterprise = "enterprise",
         Edu = "edu",
+        EduPlus = "edu_plus",
+        EduPro = "edu_pro",
+        Sci = "sci",
+        SciPlus = "sci_plus",
         UnknownPlan = "unknown"
     }
 }
@@ -220,6 +228,8 @@ pub enum ThreadSortKey {
     UpdatedAt,
     #[serde(rename = "recency_at")]
     RecencyAt,
+    #[serde(rename = "section_position")]
+    SectionPosition,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -313,6 +323,56 @@ pub struct SkillInput {
 pub struct MentionInput {
     pub name: String,
     pub path: String,
+}
+
+/// Content supplied by another agent, tool, or application with tool-level authority.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ExternalMessageContent {
+    Text(String),
+    Items(Vec<Map<String, Value>>),
+}
+
+impl From<String> for ExternalMessageContent {
+    fn from(content: String) -> Self {
+        Self::Text(content)
+    }
+}
+
+impl From<&str> for ExternalMessageContent {
+    fn from(content: &str) -> Self {
+        Self::Text(content.to_owned())
+    }
+}
+
+impl From<Vec<Map<String, Value>>> for ExternalMessageContent {
+    fn from(content: Vec<Map<String, Value>>) -> Self {
+        Self::Items(content)
+    }
+}
+
+/// Untrusted external content delivered as one complete turn input.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ExternalMessage {
+    pub tool_name: String,
+    pub content: ExternalMessageContent,
+    pub namespace: Option<String>,
+}
+
+impl ExternalMessage {
+    pub fn new(tool_name: impl Into<String>, content: impl Into<ExternalMessageContent>) -> Self {
+        Self {
+            tool_name: tool_name.into(),
+            content: content.into(),
+            namespace: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
 }
 
 impl InputItem {
@@ -411,7 +471,78 @@ where
     }
 }
 
-pub type RunInput = Input;
+/// Complete input accepted when starting or joining a turn.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RunInput {
+    User(Input),
+    ExternalMessage(ExternalMessage),
+}
+
+impl From<Input> for RunInput {
+    fn from(input: Input) -> Self {
+        Self::User(input)
+    }
+}
+
+impl From<Vec<InputItem>> for RunInput {
+    fn from(items: Vec<InputItem>) -> Self {
+        Self::User(items.into())
+    }
+}
+
+impl From<InputItem> for RunInput {
+    fn from(item: InputItem) -> Self {
+        Self::User(item.into())
+    }
+}
+
+impl From<String> for RunInput {
+    fn from(text: String) -> Self {
+        Self::User(text.into())
+    }
+}
+
+impl From<&str> for RunInput {
+    fn from(text: &str) -> Self {
+        Self::User(text.into())
+    }
+}
+
+impl From<TextInput> for RunInput {
+    fn from(input: TextInput) -> Self {
+        Self::User(input.into())
+    }
+}
+
+impl From<ImageInput> for RunInput {
+    fn from(input: ImageInput) -> Self {
+        Self::User(input.into())
+    }
+}
+
+impl From<LocalImageInput> for RunInput {
+    fn from(input: LocalImageInput) -> Self {
+        Self::User(input.into())
+    }
+}
+
+impl From<SkillInput> for RunInput {
+    fn from(input: SkillInput) -> Self {
+        Self::User(input.into())
+    }
+}
+
+impl From<MentionInput> for RunInput {
+    fn from(input: MentionInput) -> Self {
+        Self::User(input.into())
+    }
+}
+
+impl From<ExternalMessage> for RunInput {
+    fn from(input: ExternalMessage) -> Self {
+        Self::ExternalMessage(input)
+    }
+}
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -437,6 +568,7 @@ pub struct TurnError {
     pub message: String,
     pub additional_details: Option<String>,
     pub codex_error_info: Option<Value>,
+    pub misalignment: Option<Value>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -444,11 +576,18 @@ pub struct TurnError {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenUsageBreakdown {
+    #[serde(default = "default_cache_write_input_tokens")]
+    pub cache_write_input_tokens: Option<u64>,
     pub cached_input_tokens: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub reasoning_output_tokens: u64,
     pub total_tokens: u64,
+}
+
+#[allow(clippy::unnecessary_wraps)]
+fn default_cache_write_input_tokens() -> Option<u64> {
+    Some(0)
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -462,10 +601,29 @@ pub struct ThreadTokenUsage {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentMessageThreadItem {
+    pub completed_at_ms: Option<i64>,
+    pub delivery: Option<Value>,
     pub id: String,
     pub text: String,
     pub phase: Option<MessagePhase>,
     pub memory_citation: Option<Value>,
+    pub moderation: Option<Value>,
+    pub questions: Option<Vec<Value>>,
+    pub started_at_ms: Option<i64>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// External tool-authority content recorded in thread history.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FunctionCallOutputThreadItem {
+    pub completed_at_ms: Option<i64>,
+    pub id: String,
+    pub name: String,
+    pub namespace: Option<String>,
+    pub output: ExternalMessageContent,
+    pub started_at_ms: Option<i64>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -490,6 +648,7 @@ impl RawThreadItem {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ThreadItem {
     AgentMessage(AgentMessageThreadItem),
+    FunctionCallOutput(FunctionCallOutputThreadItem),
     Other(RawThreadItem),
 }
 
@@ -497,6 +656,7 @@ impl ThreadItem {
     pub fn id(&self) -> Option<&str> {
         match self {
             Self::AgentMessage(item) => Some(&item.id),
+            Self::FunctionCallOutput(item) => Some(&item.id),
             Self::Other(item) => item.id(),
         }
     }
@@ -504,6 +664,7 @@ impl ThreadItem {
     pub fn kind(&self) -> Option<&str> {
         match self {
             Self::AgentMessage(_) => Some("agentMessage"),
+            Self::FunctionCallOutput(_) => Some("functionCallOutput"),
             Self::Other(item) => item.kind(),
         }
     }
@@ -511,7 +672,7 @@ impl ThreadItem {
     pub fn as_agent_message(&self) -> Option<&AgentMessageThreadItem> {
         match self {
             Self::AgentMessage(item) => Some(item),
-            Self::Other(_) => None,
+            Self::FunctionCallOutput(_) | Self::Other(_) => None,
         }
     }
 
@@ -524,6 +685,15 @@ impl ThreadItem {
                     .as_object_mut()
                     .expect("AgentMessageThreadItem serializes as an object")
                     .insert("type".into(), Value::String("agentMessage".into()));
+                value
+            }
+            Self::FunctionCallOutput(item) => {
+                let mut value = serde_json::to_value(item)
+                    .expect("serializing FunctionCallOutputThreadItem cannot fail");
+                value
+                    .as_object_mut()
+                    .expect("FunctionCallOutputThreadItem serializes as an object")
+                    .insert("type".into(), Value::String("functionCallOutput".into()));
                 value
             }
             Self::Other(item) => Value::Object(item.fields),
@@ -556,6 +726,14 @@ impl<'de> Deserialize<'de> for ThreadItem {
             }
             fields.insert("type".into(), Value::String("agentMessage".into()));
         }
+        if fields.get("type").and_then(Value::as_str) == Some("functionCallOutput") {
+            fields.remove("type");
+            let candidate = serde_json::from_value(Value::Object(fields.clone()));
+            if let Ok(item) = candidate {
+                return Ok(Self::FunctionCallOutput(item));
+            }
+            fields.insert("type".into(), Value::String("functionCallOutput".into()));
+        }
         Ok(Self::Other(RawThreadItem { fields }))
     }
 }
@@ -569,6 +747,7 @@ pub struct Turn {
     pub id: String,
     pub items: Vec<ThreadItem>,
     pub items_view: Option<String>,
+    pub root_turn_id: Option<String>,
     pub started_at: Option<i64>,
     pub status: TurnStatus,
     #[serde(flatten)]
@@ -586,13 +765,20 @@ pub struct ThreadData {
     pub ephemeral: bool,
     pub forked_from_id: Option<String>,
     pub git_info: Option<Value>,
+    pub history_mode: Option<String>,
     pub id: String,
+    pub model: Option<String>,
     pub model_provider: String,
     pub name: Option<String>,
+    pub originator: Option<String>,
     pub parent_thread_id: Option<String>,
     pub path: Option<String>,
     pub preview: String,
+    pub project_id: Option<String>,
+    pub reasoning_effort: Option<ReasoningEffort>,
     pub recency_at: Option<i64>,
+    pub section: Option<Value>,
+    pub section_entered_at: Option<i64>,
     pub session_id: String,
     pub source: Value,
     pub status: Value,
@@ -654,12 +840,18 @@ pub enum Account {
         email: Option<String>,
         #[serde(rename = "planType")]
         plan_type: PlanType,
+        #[serde(rename = "workspaceName")]
+        workspace_name: Option<String>,
     },
     #[serde(rename = "amazonBedrock")]
     AmazonBedrock {
         #[serde(rename = "credentialSource")]
         credential_source: Option<String>,
+        #[serde(rename = "usesCodexManagedCredentials")]
+        uses_codex_managed_credentials: Option<bool>,
     },
+    #[serde(rename = "gcp")]
+    Gcp,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -667,6 +859,7 @@ pub enum Account {
 pub struct GetAccountResponse {
     pub account: Option<Account>,
     pub requires_openai_auth: bool,
+    pub user_id: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -688,6 +881,7 @@ pub struct Model {
     #[serde(default = "default_additional_speed_tiers")]
     pub additional_speed_tiers: Option<Vec<String>>,
     pub availability_nux: Option<Value>,
+    pub available_access_programs: Option<Value>,
     pub default_reasoning_effort: ReasoningEffort,
     pub default_service_tier: Option<String>,
     pub description: String,
@@ -698,6 +892,8 @@ pub struct Model {
     pub input_modalities: Option<Vec<String>>,
     pub is_default: bool,
     pub model: String,
+    pub model_specialty: Option<String>,
+    pub multi_agent_version: Option<Value>,
     #[serde(default = "default_service_tiers")]
     pub service_tiers: Option<Vec<Value>>,
     pub supported_reasoning_efforts: Vec<ReasoningEffortOption>,
@@ -748,6 +944,7 @@ pub struct ModelListResponse {
 pub struct AccountLoginCompletedNotification {
     pub error: Option<String>,
     pub login_id: Option<String>,
+    pub onboarding_entrypoint: Option<String>,
     pub success: bool,
 }
 
@@ -938,9 +1135,11 @@ fn parse_notification_payload(method: &str, params: &Map<String, Value>) -> Noti
 }
 
 pub(crate) const KNOWN_NOTIFICATION_METHODS: &[&str] = &[
+    "account/gatewayOAuth/changed",
     "account/rateLimits/updated",
     "account/updated",
     "app/list/updated",
+    "autoApprovalReview/strictReviewRequired",
     "command/exec/outputDelta",
     "configWarning",
     "deprecationNotice",
@@ -964,31 +1163,49 @@ pub(crate) const KNOWN_NOTIFICATION_METHODS: &[&str] = &[
     "item/reasoning/summaryPartAdded",
     "item/reasoning/summaryTextDelta",
     "item/reasoning/textDelta",
+    "mcpServer/event/stream/notification",
     "mcpServer/oauthLogin/completed",
     "mcpServer/startupStatus/updated",
     "model/rerouted",
     "model/safetyBuffering/updated",
     "model/verification",
+    "modelProvider/authRecoveryCompleted",
+    "modelProvider/authRecoveryStarted",
     "process/exited",
     "process/outputDelta",
+    "project/changed",
     "remoteControl/status/changed",
     "serverRequest/resolved",
     "skills/changed",
     "thread/archived",
+    "thread/attachment/updated",
     "thread/closed",
     "thread/compacted",
     "thread/deleted",
+    "thread/environment/connected",
+    "thread/environment/disconnected",
     "thread/goal/cleared",
     "thread/goal/updated",
     "thread/name/updated",
+    "thread/prediction/updated",
+    "thread/project/updated",
+    "thread/queue/changed",
+    "thread/readState/changed",
     "thread/realtime/closed",
     "thread/realtime/error",
+    "thread/realtime/item/completed",
+    "thread/realtime/item/started",
+    "thread/realtime/item/transcript/delta",
     "thread/realtime/itemAdded",
     "thread/realtime/outputAudio/delta",
     "thread/realtime/sdp",
     "thread/realtime/started",
     "thread/realtime/transcript/delta",
     "thread/realtime/transcript/done",
+    "thread/reverted",
+    "thread/sample/textDelta",
+    "thread/search/partial",
+    "thread/section/changed",
     "thread/settings/updated",
     "thread/started",
     "thread/status/changed",
@@ -1112,6 +1329,7 @@ mod tests {
             id: "turn-1".into(),
             items: vec![],
             items_view: Some("full".into()),
+            root_turn_id: None,
             started_at: Some(1),
             status,
             extra: Map::new(),
@@ -1185,6 +1403,61 @@ mod tests {
     }
 
     #[test]
+    fn run_input_conversions_preserve_every_public_shape() {
+        assert_eq!(
+            RunInput::from("turn"),
+            RunInput::User(Input(vec![InputItem::text("turn")]))
+        );
+        assert_eq!(
+            ExternalMessageContent::from("owned content".to_owned()),
+            ExternalMessageContent::Text("owned content".into())
+        );
+        let run_inputs = [
+            RunInput::from(Input(vec![InputItem::text("input")])),
+            RunInput::from(vec![InputItem::text("vector")]),
+            RunInput::from(InputItem::text("item")),
+            RunInput::from("owned".to_owned()),
+            RunInput::from(TextInput {
+                text: "text".into(),
+            }),
+            RunInput::from(ImageInput {
+                url: "data:image/png;base64,AA==".into(),
+            }),
+            RunInput::from(LocalImageInput {
+                path: "/tmp/image.png".into(),
+            }),
+            RunInput::from(SkillInput {
+                name: "review".into(),
+                path: "/tmp/SKILL.md".into(),
+            }),
+            RunInput::from(MentionInput {
+                name: "src".into(),
+                path: "/tmp/src".into(),
+            }),
+        ];
+        assert!(
+            run_inputs
+                .iter()
+                .all(|input| matches!(input, RunInput::User(_)))
+        );
+        let external = ExternalMessage::new("notifications", "update").with_namespace("slack");
+        assert_eq!(
+            RunInput::from(external.clone()),
+            RunInput::ExternalMessage(external)
+        );
+        let structured = ExternalMessageContent::from(vec![
+            json!({"type":"input_text","text":"update"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        ]);
+        assert_eq!(
+            serde_json::to_value(structured).unwrap(),
+            json!([{"type":"input_text","text":"update"}])
+        );
+    }
+
+    #[test]
     fn thread_item_uses_typed_agent_messages_and_lossless_fallback() {
         let item: ThreadItem = serde_json::from_value(json!({
             "id": "item-1",
@@ -1198,6 +1471,29 @@ mod tests {
         assert_eq!(item.id(), Some("item-1"));
         assert_eq!(item.as_agent_message().unwrap().text, "");
         assert_eq!(serde_json::to_value(&item).unwrap()["newField"], 1);
+
+        let output: ThreadItem = serde_json::from_value(json!({
+            "completedAtMs": 2,
+            "id": "external-1",
+            "name": "notifications",
+            "namespace": "slack",
+            "output": [{"type":"input_text","text":"update"}],
+            "startedAtMs": 1,
+            "type": "functionCallOutput",
+            "newField": true
+        }))
+        .unwrap();
+        assert_eq!(output.kind(), Some("functionCallOutput"));
+        assert_eq!(output.id(), Some("external-1"));
+        assert!(output.as_agent_message().is_none());
+        assert_eq!(serde_json::to_value(output).unwrap()["newField"], true);
+
+        let malformed_output: ThreadItem = serde_json::from_value(json!({
+            "id": "external-2",
+            "type": "functionCallOutput"
+        }))
+        .unwrap();
+        assert!(matches!(malformed_output, ThreadItem::Other(_)));
 
         let unknown: ThreadItem =
             serde_json::from_value(json!({"id": "x", "type": "futureItem", "x": true})).unwrap();
@@ -1436,6 +1732,7 @@ mod tests {
                         message: "boom".into(),
                         additional_details: None,
                         codex_error_info: None,
+                        misalignment: None,
                         extra: Map::new(),
                     }),
                 ),

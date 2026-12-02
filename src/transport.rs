@@ -20,10 +20,24 @@ type NotificationSender = mpsc::UnboundedSender<Result<Notification>>;
 pub(crate) type NotificationReceiver = mpsc::UnboundedReceiver<Result<Notification>>;
 
 #[derive(Debug)]
+pub(crate) struct TurnSubscription {
+    pub(crate) id: u64,
+    pub(crate) receiver: NotificationReceiver,
+}
+
+#[derive(Debug, Default)]
+struct TurnState {
+    thread_id: Option<String>,
+    events: Vec<Notification>,
+    routes: HashMap<u64, NotificationSender>,
+    completed: bool,
+}
+
+#[derive(Debug)]
 struct Router {
     responses: Mutex<HashMap<String, oneshot::Sender<Result<Value>>>>,
-    turn_routes: Mutex<HashMap<String, NotificationSender>>,
-    pending_turns: Mutex<HashMap<String, VecDeque<Notification>>>,
+    turn_states: Mutex<HashMap<String, TurnState>>,
+    next_turn_subscription: AtomicU64,
     login_routes: Mutex<HashMap<String, NotificationSender>>,
     pending_logins: Mutex<HashMap<String, VecDeque<Notification>>>,
     global_tx: NotificationSender,
@@ -33,8 +47,8 @@ impl Router {
     fn new(global_tx: NotificationSender) -> Self {
         Self {
             responses: Mutex::new(HashMap::new()),
-            turn_routes: Mutex::new(HashMap::new()),
-            pending_turns: Mutex::new(HashMap::new()),
+            turn_states: Mutex::new(HashMap::new()),
+            next_turn_subscription: AtomicU64::new(1),
             login_routes: Mutex::new(HashMap::new()),
             pending_logins: Mutex::new(HashMap::new()),
             global_tx,
@@ -88,37 +102,37 @@ impl Router {
         let _ = sender.send(result);
     }
 
-    fn subscribe_turn(&self, turn_id: &str) -> Result<NotificationReceiver> {
-        let (sender, receiver) = mpsc::unbounded_channel();
-        let mut routes = self.turn_routes.lock().expect("turn router lock poisoned");
-        if routes.contains_key(turn_id) {
-            return Err(Error::StreamConsumed);
-        }
-        routes.insert(turn_id.to_owned(), sender.clone());
-        drop(routes);
-
-        if let Some(pending) = self
-            .pending_turns
-            .lock()
-            .expect("pending turn router lock poisoned")
-            .remove(turn_id)
-        {
-            for notification in pending {
-                let _ = sender.send(Ok(notification));
-            }
-        }
-        Ok(receiver)
-    }
-
-    fn unsubscribe_turn(&self, turn_id: &str) {
-        self.turn_routes
+    fn turn_cursors(&self, thread_id: &str) -> HashMap<String, usize> {
+        self.turn_states
             .lock()
             .expect("turn router lock poisoned")
-            .remove(turn_id);
-        self.pending_turns
-            .lock()
-            .expect("pending turn router lock poisoned")
-            .remove(turn_id);
+            .iter()
+            .filter(|(_, state)| state.thread_id.as_deref() == Some(thread_id))
+            .map(|(turn_id, state)| (turn_id.clone(), state.events.len()))
+            .collect()
+    }
+
+    fn subscribe_turn(&self, turn_id: &str, cursor: usize) -> TurnSubscription {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let id = self.next_turn_subscription.fetch_add(1, Ordering::Relaxed);
+        let mut states = self.turn_states.lock().expect("turn router lock poisoned");
+        let state = states.entry(turn_id.to_owned()).or_default();
+        for notification in state.events.iter().skip(cursor) {
+            let _ = sender.send(Ok(notification.clone()));
+        }
+        state.routes.insert(id, sender);
+        TurnSubscription { id, receiver }
+    }
+
+    fn unsubscribe_turn(&self, turn_id: &str, subscription_id: u64) {
+        let mut states = self.turn_states.lock().expect("turn router lock poisoned");
+        let remove = states.get_mut(turn_id).is_some_and(|state| {
+            state.routes.remove(&subscription_id);
+            state.completed && state.routes.is_empty()
+        });
+        if remove {
+            states.remove(turn_id);
+        }
     }
 
     fn subscribe_login(&self, login_id: &str) -> Result<NotificationReceiver> {
@@ -179,22 +193,16 @@ impl Router {
         }
 
         if let Some(turn_id) = notification.turn_id().map(str::to_owned) {
-            let sender = self
-                .turn_routes
-                .lock()
-                .expect("turn router lock poisoned")
-                .get(&turn_id)
-                .cloned();
-            if let Some(sender) = sender {
-                let _ = sender.send(Ok(notification));
-            } else {
-                self.pending_turns
-                    .lock()
-                    .expect("pending turn router lock poisoned")
-                    .entry(turn_id)
-                    .or_default()
-                    .push_back(notification);
-            }
+            let thread_id = notification.thread_id().map(str::to_owned);
+            let completed = notification.method == "turn/completed";
+            let mut states = self.turn_states.lock().expect("turn router lock poisoned");
+            let state = states.entry(turn_id).or_default();
+            state.thread_id = thread_id.or_else(|| state.thread_id.clone());
+            state.events.push(notification.clone());
+            state
+                .routes
+                .retain(|_, sender| sender.send(Ok(notification.clone())).is_ok());
+            state.completed |= completed;
             return;
         }
 
@@ -212,10 +220,12 @@ impl Router {
             let _ = sender.send(Err(Error::TransportClosed(reason.into())));
         }
 
-        let turn_routes =
-            std::mem::take(&mut *self.turn_routes.lock().expect("turn router lock poisoned"));
-        for (_, sender) in turn_routes {
-            let _ = sender.send(Err(Error::TransportClosed(reason.into())));
+        let turn_states =
+            std::mem::take(&mut *self.turn_states.lock().expect("turn router lock poisoned"));
+        for state in turn_states.into_values() {
+            for sender in state.routes.into_values() {
+                let _ = sender.send(Err(Error::TransportClosed(reason.into())));
+            }
         }
 
         let login_routes = std::mem::take(
@@ -228,10 +238,6 @@ impl Router {
             let _ = sender.send(Err(Error::TransportClosed(reason.into())));
         }
 
-        self.pending_turns
-            .lock()
-            .expect("pending turn router lock poisoned")
-            .clear();
         self.pending_logins
             .lock()
             .expect("pending login router lock poisoned")
@@ -388,12 +394,16 @@ impl Transport {
         write_message(&self.inner.writer, Value::Object(message)).await
     }
 
-    pub(crate) fn subscribe_turn(&self, turn_id: &str) -> Result<NotificationReceiver> {
-        self.inner.router.subscribe_turn(turn_id)
+    pub(crate) fn turn_cursors(&self, thread_id: &str) -> HashMap<String, usize> {
+        self.inner.router.turn_cursors(thread_id)
     }
 
-    pub(crate) fn unsubscribe_turn(&self, turn_id: &str) {
-        self.inner.router.unsubscribe_turn(turn_id);
+    pub(crate) fn subscribe_turn(&self, turn_id: &str, cursor: usize) -> TurnSubscription {
+        self.inner.router.subscribe_turn(turn_id, cursor)
+    }
+
+    pub(crate) fn unsubscribe_turn(&self, turn_id: &str, subscription_id: u64) {
+        self.inner.router.unsubscribe_turn(turn_id, subscription_id);
     }
 
     pub(crate) fn subscribe_login(&self, login_id: &str) -> Result<NotificationReceiver> {
@@ -714,18 +724,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn notification_router_buffers_routes_and_preserves_first_subscriber() {
+    async fn notification_router_buffers_and_fans_out_to_independent_subscribers() {
         let (router, mut global) = router();
-        let turn = Notification::from_wire("future".into(), json!({"turnId":"turn-1"}));
+        let turn = Notification::from_wire(
+            "future".into(),
+            json!({"threadId":"thread-1","turnId":"turn-1"}),
+        );
         router.route_notification(turn.clone());
-        let mut turn_events = router.subscribe_turn("turn-1").unwrap();
-        assert_eq!(turn_events.recv().await.unwrap().unwrap(), turn);
-        assert!(matches!(
-            router.subscribe_turn("turn-1"),
-            Err(Error::StreamConsumed)
-        ));
+        assert_eq!(router.turn_cursors("thread-1")["turn-1"], 1);
+        let first = router.subscribe_turn("turn-1", 0);
+        let first_id = first.id;
+        let mut first_events = first.receiver;
+        assert_eq!(first_events.recv().await.unwrap().unwrap(), turn);
+        let second = router.subscribe_turn("turn-1", 1);
+        let second_id = second.id;
+        let mut second_events = second.receiver;
         router.route_notification(turn.clone());
-        assert_eq!(turn_events.recv().await.unwrap().unwrap(), turn);
+        assert_eq!(first_events.recv().await.unwrap().unwrap(), turn);
+        assert_eq!(second_events.recv().await.unwrap().unwrap(), turn);
 
         let login = Notification::from_wire(
             "account/login/completed".into(),
@@ -745,11 +761,20 @@ mod tests {
         router.route_notification(warning.clone());
         assert_eq!(global.recv().await.unwrap().unwrap(), warning);
 
-        router.unsubscribe_turn("turn-1");
+        router.unsubscribe_turn("turn-1", first_id);
+        router.route_notification(turn.clone());
+        assert_eq!(second_events.recv().await.unwrap().unwrap(), turn);
+        router.unsubscribe_turn("turn-1", second_id);
         router.unsubscribe_login("login-1");
-        router.route_notification(turn);
+        router.route_notification(Notification::from_wire(
+            "turn/completed".into(),
+            json!({
+                "threadId":"thread-1",
+                "turn":{"id":"turn-1","items":[],"status":"completed"}
+            }),
+        ));
         router.route_notification(login);
-        assert!(router.pending_turns.lock().unwrap().contains_key("turn-1"));
+        assert!(router.turn_states.lock().unwrap().contains_key("turn-1"));
         assert!(
             router
                 .pending_logins
@@ -757,9 +782,7 @@ mod tests {
                 .unwrap()
                 .contains_key("login-1")
         );
-        router.unsubscribe_turn("turn-1");
         router.unsubscribe_login("login-1");
-        assert!(router.pending_turns.lock().unwrap().is_empty());
         assert!(router.pending_logins.lock().unwrap().is_empty());
     }
 
@@ -768,7 +791,7 @@ mod tests {
         let (router, mut global) = router();
         let (response_sender, response) = oneshot::channel();
         router.register_response("one".into(), response_sender);
-        let mut turn = router.subscribe_turn("turn-1").unwrap();
+        let mut turn = router.subscribe_turn("turn-1", 0).receiver;
         let mut login = router.subscribe_login("login-1").unwrap();
         router.route_notification(Notification::from_wire(
             "future".into(),
@@ -796,7 +819,7 @@ mod tests {
             global.recv().await.unwrap(),
             Err(Error::TransportClosed(message)) if message == "stopped"
         ));
-        assert!(router.pending_turns.lock().unwrap().is_empty());
+        assert!(router.turn_states.lock().unwrap().is_empty());
         assert!(router.pending_logins.lock().unwrap().is_empty());
     }
 

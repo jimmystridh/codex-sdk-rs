@@ -11,7 +11,7 @@ routes concurrent turn streams by ID, and provides a blocking facade for direct
 migration from Python.
 
 This port currently tracks upstream commit
-[`f0c30e5`](https://github.com/openai/codex/commit/f0c30e528a54bdf0fa9a4d52ff74b34383434811).
+[`1396b2e`](https://github.com/openai/codex/commit/1396b2e0e72648cb63530dd2e968ee8dd8508da3).
 It is not an official OpenAI Rust package.
 
 ## Installation
@@ -26,7 +26,7 @@ cargo add codex-sdk-rs
 - A compatible `codex` executable on `PATH`, or an explicit
   `CodexConfig::codex_bin`.
 
-The Python wheel pins and bundles Codex CLI `0.144.4`. Rust crates cannot bundle
+The Python wheel pins and bundles Codex CLI `0.153.4`. Rust crates cannot bundle
 that platform-specific executable in the same way, so production applications
 should explicitly manage and pin the CLI version.
 
@@ -109,6 +109,33 @@ Python keyword arguments map to Rust option structs:
 - `thread_fork(...)` → `thread_fork_with(..., &ThreadForkOptions { ... })`
 - `thread.run(...)` / `thread.turn(...)` → `run_with` / `turn_with`
 
+Untrusted content from another agent, tool, or application uses
+`ExternalMessage`. It is sent with tool-level authority rather than as user
+input:
+
+```rust,no_run
+use codex_sdk_rs::{ExternalMessage, Result, Thread, TurnOptions};
+
+fn process_notification(thread: &Thread) -> Result<()> {
+    thread.run_with(
+        ExternalMessage::new("notifications", "Staging health check failed.")
+            .with_namespace("slack"),
+        &TurnOptions {
+            source: Some("slack_notification".into()),
+            turn_service_tier: Some("default".into()),
+            ..TurnOptions::default()
+        },
+    )?;
+    Ok(())
+}
+```
+
+`ThreadResumeOptions::include_turns` and `ThreadForkOptions::include_turns`
+control response history hydration. These fields, `ExternalMessage`,
+`TurnOptions::source`, and `TurnOptions::turn_service_tier` require Codex CLI
+0.151.0 or newer; the SDK rejects them before sending when metadata reports an
+older or unversioned runtime.
+
 ## Streaming and controls
 
 `turn()` returns a handle that can be steered, interrupted, streamed, or
@@ -134,9 +161,9 @@ async fn main() -> Result<()> {
 }
 ```
 
-One turn handle has one consumable stream, matching the single-consumer behavior
-of Python's iterator. Separate active turns on the same client are routed
-independently.
+Each turn handle has one consumable stream. Multiple handles attached to the
+same active turn receive independent event streams from their attachment
+points, while separate turns remain routed independently.
 
 ## Documentation
 
@@ -159,7 +186,7 @@ cargo llvm-cov --all-features --workspace --summary-only --fail-under-lines 98
 cargo doc --no-deps --all-features
 uv run --no-project python scripts/sync_upstream.py \
   --check \
-  --ref f0c30e528a54bdf0fa9a4d52ff74b34383434811
+  --ref 1396b2e0e72648cb63530dd2e968ee8dd8508da3
 ```
 
 The instrumented suite covers more than 98% of executable source lines and

@@ -15,15 +15,16 @@ use crate::config::CodexConfig;
 use crate::error::{Error, Result, is_retryable_error};
 use crate::options::{
     ThreadForkOptions, ThreadListOptions, ThreadResumeOptions, ThreadStartOptions, TurnOptions,
-    apply_approval_mode, apply_sandbox_mode, apply_sandbox_policy, serialize_options,
+    apply_approval_mode, apply_history_selection, apply_sandbox_mode, apply_sandbox_policy,
+    serialize_options,
 };
 use crate::transport::{NotificationReceiver, Transport};
 use crate::types::{
     AccountLoginCompletedNotification, CancelLoginAccountResponse, GetAccountResponse,
     InitializeResponse, Input, ModelListResponse, Notification, NotificationPayload, RetryPolicy,
-    ServerInfo, ThreadArchiveResponse, ThreadCompactStartResponse, ThreadData, ThreadListResponse,
-    ThreadReadResponse, ThreadSetNameResponse, Turn, TurnInterruptResponse, TurnResult,
-    TurnSteerResponse,
+    RunInput, ServerInfo, ThreadArchiveResponse, ThreadCompactStartResponse, ThreadData,
+    ThreadListResponse, ThreadReadResponse, ThreadSetNameResponse, Turn, TurnInterruptResponse,
+    TurnResult, TurnSteerResponse,
 };
 
 #[derive(Debug, Default)]
@@ -210,6 +211,7 @@ impl AsyncCodex {
     ) -> Result<AsyncThread> {
         let mut params = serialize_options(options)?;
         apply_approval_mode(&mut params, options.approval_mode);
+        apply_history_selection(&mut params, options.include_turns);
         apply_sandbox_mode(&mut params, options.sandbox);
         params.insert("threadId".into(), Value::String(thread_id.into()));
         let response: ThreadEnvelope = self
@@ -233,6 +235,7 @@ impl AsyncCodex {
     ) -> Result<AsyncThread> {
         let mut params = serialize_options(options)?;
         apply_approval_mode(&mut params, options.approval_mode);
+        apply_history_selection(&mut params, options.include_turns);
         apply_sandbox_mode(&mut params, options.sandbox);
         params.insert("threadId".into(), Value::String(thread_id.into()));
         let response: ThreadEnvelope = self
@@ -286,7 +289,42 @@ impl AsyncCodex {
         method: &'static str,
         params: Option<Value>,
     ) -> Result<T> {
-        self.transport().await?.request(method, params).await
+        let transport = self.transport().await?;
+        self.validate_runtime_options(method, params.as_ref())?;
+        transport.request(method, params).await
+    }
+
+    fn validate_runtime_options(&self, method: &str, params: Option<&Value>) -> Result<()> {
+        let fields: &[&str] = match method {
+            "turn/start" => &["toolOutput", "turnTrigger", "serviceTierForTurn"],
+            "thread/resume" | "thread/fork" => &["excludeTurns"],
+            _ => return Ok(()),
+        };
+        let supplied = fields
+            .iter()
+            .filter(|field| {
+                params
+                    .and_then(|value| value.get(**field))
+                    .is_some_and(|v| !v.is_null())
+            })
+            .copied()
+            .collect::<Vec<_>>();
+        if supplied.is_empty() {
+            return Ok(());
+        }
+
+        let metadata = self.metadata()?;
+        let version = metadata
+            .server_info
+            .and_then(|server| server.version)
+            .unwrap_or_else(|| "unknown".into());
+        if runtime_supports_new_options(&version) {
+            return Ok(());
+        }
+        Err(Error::InvalidConfiguration(format!(
+            "{method} with {} requires Codex CLI 0.151.0 or newer; reported version is {version:?}. Configure CodexConfig::codex_bin with a supported CLI",
+            supplied.join(", ")
+        )))
     }
 
     async fn transport(&self) -> Result<Transport> {
@@ -365,25 +403,25 @@ pub struct AsyncThread {
 }
 
 impl AsyncThread {
-    pub async fn run(&self, input: impl Into<Input>) -> Result<TurnResult> {
+    pub async fn run(&self, input: impl Into<RunInput>) -> Result<TurnResult> {
         self.run_with(input, &TurnOptions::default()).await
     }
 
     pub async fn run_with(
         &self,
-        input: impl Into<Input>,
+        input: impl Into<RunInput>,
         options: &TurnOptions,
     ) -> Result<TurnResult> {
         self.turn_with(input, options).await?.run().await
     }
 
-    pub async fn turn(&self, input: impl Into<Input>) -> Result<AsyncTurnHandle> {
+    pub async fn turn(&self, input: impl Into<RunInput>) -> Result<AsyncTurnHandle> {
         self.turn_with(input, &TurnOptions::default()).await
     }
 
     pub async fn turn_with(
         &self,
-        input: impl Into<Input>,
+        input: impl Into<RunInput>,
         options: &TurnOptions,
     ) -> Result<AsyncTurnHandle> {
         let transport = self.codex.transport().await?;
@@ -391,16 +429,43 @@ impl AsyncThread {
         apply_approval_mode(&mut params, options.approval_mode);
         apply_sandbox_policy(&mut params, options.sandbox);
         params.insert("threadId".into(), Value::String(self.id.clone()));
-        params.insert("input".into(), serde_json::to_value(input.into())?);
+        let input = input.into();
+        match input {
+            RunInput::User(input) => {
+                params.insert("input".into(), serde_json::to_value(input)?);
+            }
+            RunInput::ExternalMessage(message) => {
+                if message.tool_name.trim().is_empty() {
+                    return Err(Error::InvalidConfiguration(
+                        "ExternalMessage.tool_name must be a nonempty string".into(),
+                    ));
+                }
+                params.insert("input".into(), Value::Array(Vec::new()));
+                let mut tool_output = Map::new();
+                tool_output.insert("name".into(), Value::String(message.tool_name));
+                if let Some(namespace) = message.namespace {
+                    tool_output.insert("namespace".into(), Value::String(namespace));
+                }
+                tool_output.insert("output".into(), serde_json::to_value(message.content)?);
+                params.insert("toolOutput".into(), Value::Object(tool_output));
+            }
+        }
+        let cursors = transport.turn_cursors(&self.id);
+        self.codex
+            .validate_runtime_options("turn/start", Some(&Value::Object(params.clone())))?;
         let response: TurnStartResponse = transport
             .request("turn/start", Some(Value::Object(params)))
             .await?;
-        let receiver = transport.subscribe_turn(&response.turn.id)?;
+        let subscription = transport.subscribe_turn(
+            &response.turn.id,
+            cursors.get(&response.turn.id).copied().unwrap_or(0),
+        );
         Ok(AsyncTurnHandle {
             codex: self.codex.clone(),
             thread_id: self.id.clone(),
             id: response.turn.id,
-            receiver: Mutex::new(Some(receiver)),
+            subscription_id: subscription.id,
+            receiver: Mutex::new(Some(subscription.receiver)),
         })
     }
 
@@ -439,6 +504,7 @@ pub struct AsyncTurnHandle {
     codex: AsyncCodex,
     pub thread_id: String,
     pub id: String,
+    subscription_id: u64,
     receiver: Mutex<Option<NotificationReceiver>>,
 }
 
@@ -484,6 +550,7 @@ impl AsyncTurnHandle {
             receiver: UnboundedReceiverStream::new(receiver),
             transport,
             turn_id: self.id.clone(),
+            subscription_id: self.subscription_id,
             completed: false,
         })
     }
@@ -514,7 +581,7 @@ impl Drop for AsyncTurnHandle {
                 .expect("transport lock poisoned")
                 .as_ref()
             {
-                transport.unsubscribe_turn(&self.id);
+                transport.unsubscribe_turn(&self.id, self.subscription_id);
             }
         }
     }
@@ -526,6 +593,7 @@ pub struct TurnStream {
     receiver: UnboundedReceiverStream<Result<Notification>>,
     transport: Transport,
     turn_id: String,
+    subscription_id: u64,
     completed: bool,
 }
 
@@ -553,7 +621,8 @@ impl Stream for TurnStream {
 
 impl Drop for TurnStream {
     fn drop(&mut self) {
-        self.transport.unsubscribe_turn(&self.turn_id);
+        self.transport
+            .unsubscribe_turn(&self.turn_id, self.subscription_id);
     }
 }
 
@@ -784,6 +853,31 @@ fn split_user_agent(user_agent: &str) -> (Option<String>, Option<String>) {
     (Some(user_agent.into()), None)
 }
 
+fn runtime_supports_new_options(version: &str) -> bool {
+    let version = version.split_whitespace().next().unwrap_or_default();
+    let core = version.split_once('-').map_or(version, |(core, _)| core);
+    let mut parts = core.split('.');
+    let parse = |value: Option<&str>| {
+        value.and_then(|value| {
+            let digits = value
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>();
+            (!digits.is_empty())
+                .then(|| digits.parse::<u64>().ok())
+                .flatten()
+        })
+    };
+    let Some(candidate) = parse(parts.next())
+        .zip(parse(parts.next()))
+        .zip(parse(parts.next()))
+        .map(|((major, minor), patch)| (major, minor, patch))
+    else {
+        return false;
+    };
+    candidate > (0, 151, 0) || (candidate == (0, 151, 0) && !version.contains('-'))
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type")]
 enum LoginStartResponse {
@@ -841,6 +935,22 @@ mod tests {
         );
         assert_eq!(split_user_agent("codex"), (Some("codex".into()), None));
         assert_eq!(split_user_agent(""), (None, None));
+    }
+
+    #[test]
+    fn validates_runtime_versions_for_new_options() {
+        for version in [
+            "0.151.0",
+            "0.151.0.post1",
+            "0.153.0 (Linux)",
+            "0.154.0-alpha.1",
+            "0.154.0-alpha.1.2",
+        ] {
+            assert!(runtime_supports_new_options(version), "{version}");
+        }
+        for version in ["0.147.0", "0.151.0-alpha.6", "unknown", ""] {
+            assert!(!runtime_supports_new_options(version), "{version}");
+        }
     }
 
     #[test]

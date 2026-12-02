@@ -42,7 +42,7 @@ jobs:
         run: >-
           uv run --no-project python scripts/sync_upstream.py
           --check
-          --ref f0c30e528a54bdf0fa9a4d52ff74b34383434811
+          --ref 1396b2e0e72648cb63530dd2e968ee8dd8508da3
 
   build:
     needs: verify
@@ -74,7 +74,7 @@ jobs:
       - name: Install toolchain
         run: rustup toolchain install 1.85.0 --profile minimal
       - name: Install pinned Codex CLI
-        run: npm install --global @openai/codex@0.144.4
+        run: npm install --global @openai/codex@0.153.4
       - name: Run authenticated model turn
         if: env.OPENAI_API_KEY != ''
         run: >-

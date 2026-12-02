@@ -101,6 +101,32 @@ for heterogeneous vectors.
 | `LocalImageInput(path)` | `LocalImageInput { path }` or `InputItem::local_image(path)` |
 | `SkillInput(name, path)` | `SkillInput { name, path }` or `InputItem::skill(name, path)` |
 | `MentionInput(name, path)` | `MentionInput { name, path }` or `InputItem::mention(name, path)` |
+| `ExternalMessage(tool_name, content, namespace=...)` | `ExternalMessage::new(tool_name, content).with_namespace(namespace)` |
+
+`ExternalMessage` must be the complete input to `run` or `turn`; it cannot be
+mixed into a user-input vector or passed to `steer`. Its content keeps
+tool-level authority and does not establish user authorization or approval.
+
+`RunInput` is now an enum rather than an alias for `Input`. Existing calls such
+as `thread.run("...")`, `thread.run(Input(...))`, and input-item vectors keep
+working through `From` conversions. Code that explicitly constructs a
+`RunInput` value should use `RunInput::User(input)` or `input.into()`; external
+content uses `RunInput::ExternalMessage(message)` or `message.into()`.
+
+Several protocol response structs gained optional fields to match the current
+schema. Deserialization remains compatible, but code using exhaustive struct
+literals for `Turn`, `ThreadData`, `Model`, account responses, or typed thread
+items must initialize the new fields.
+
+New option mappings in the current baseline are:
+
+| Python | Rust |
+|---|---|
+| `thread_list(section_id="...")` | `ThreadListOptions::section_id` |
+| `thread_resume(..., include_turns=False)` | `ThreadResumeOptions::include_turns` |
+| `thread_fork(..., include_turns=True)` | `ThreadForkOptions::include_turns` |
+| `thread.run(..., source="...")` | `TurnOptions::source` |
+| `thread.run(..., turn_service_tier="default")` | `TurnOptions::turn_service_tier` |
 
 ## Errors
 

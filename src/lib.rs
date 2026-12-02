@@ -32,4 +32,4 @@ pub use types::*;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Exact `openai/codex` revision used for this port's Python SDK contract.
-pub const UPSTREAM_PYTHON_SDK_COMMIT: &str = "f0c30e528a54bdf0fa9a4d52ff74b34383434811";
+pub const UPSTREAM_PYTHON_SDK_COMMIT: &str = "1396b2e0e72648cb63530dd2e968ee8dd8508da3";

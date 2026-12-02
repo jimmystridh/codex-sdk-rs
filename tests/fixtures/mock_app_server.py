@@ -13,6 +13,8 @@ turn_counter = 0
 account: dict[str, Any] | None = None
 thread_names: dict[str, str] = {}
 pending_approval: tuple[str, str, str] | None = None
+pending_join: tuple[str, str] | None = None
+runtime_version = os.environ.get("MOCK_CODEX_VERSION", "0.153.4")
 
 
 startup_mode = os.environ.get("MOCK_CODEX_STARTUP_MODE")
@@ -40,7 +42,7 @@ def thread_record(thread_id: str, *, turns: list[dict[str, Any]] | None = None) 
     return {
         "agentNickname": None,
         "agentRole": None,
-        "cliVersion": "0.146.0",
+        "cliVersion": runtime_version,
         "createdAt": 1,
         "cwd": os.getcwd(),
         "ephemeral": False,
@@ -213,8 +215,8 @@ for raw_line in sys.stdin:
                 "result": {
                     "platformFamily": "unix",
                     "platformOs": "macos",
-                    "serverInfo": {"name": "codex-cli", "version": "0.146.0"},
-                    "userAgent": "codex-cli/0.146.0",
+                    "serverInfo": {"name": "codex-cli", "version": runtime_version},
+                    "userAgent": f"codex-cli/{runtime_version}",
                 },
             }
         )
@@ -381,17 +383,36 @@ for raw_line in sys.stdin:
             }
         )
     elif method == "turn/start":
+        thread_id = params["threadId"]
+        prompt = (
+            params["input"][0].get("text", "")
+            if params["input"]
+            else params.get("toolOutput", {}).get("output", "external")
+        )
+        if not isinstance(prompt, str):
+            prompt = "external"
+        if params.get("toolOutput") is not None and pending_join is not None:
+            pending_thread_id, turn_id = pending_join
+            pending_join = None
+            send(
+                {
+                    "id": request_id,
+                    "result": {"turn": turn_record(turn_id, "inProgress")},
+                }
+            )
+            emit_turn(pending_thread_id, turn_id, prompt)
+            continue
         turn_counter += 1
         turn_id = f"turn-{turn_counter}"
-        thread_id = params["threadId"]
-        prompt = params["input"][0].get("text", "")
         send(
             {
                 "id": request_id,
                 "result": {"turn": turn_record(turn_id, "inProgress")},
             }
         )
-        if prompt == "approval":
+        if prompt == "join-active":
+            pending_join = (thread_id, turn_id)
+        elif prompt == "approval":
             pending_approval = (thread_id, turn_id, prompt)
             send(
                 {

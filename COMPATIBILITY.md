@@ -3,8 +3,8 @@
 ## Baseline
 
 The compatibility baseline is the Python SDK under `sdk/python` at
-`openai/codex@f0c30e528a54bdf0fa9a4d52ff74b34383434811`. That source pins Codex
-CLI `0.144.4`.
+`openai/codex@1396b2e0e72648cb63530dd2e968ee8dd8508da3`. That source pins Codex
+CLI `0.153.4`.
 
 The machine-readable snapshot in `upstream/python-sdk-contract.json` captures:
 
@@ -26,10 +26,12 @@ The machine-readable snapshot in `upstream/python-sdk-contract.json` captures:
 | Thread start, list, resume, fork, archive, unarchive | Implemented |
 | Thread read, rename, and compact | Implemented |
 | String, image, local image, skill, and mention inputs | Implemented |
+| Untrusted external messages with tool authority | Implemented |
 | Turn options and persistent approval/sandbox overrides | Implemented |
 | Turn stream, steer, interrupt, and result collection | Implemented |
 | Concurrent requests and per-turn routing | Implemented |
 | Early notification buffering | Implemented |
+| Multiple subscriptions to one active turn | Implemented |
 | Server approval request handling | Implemented |
 | JSON-RPC error mapping and overload retry | Implemented |
 | Unknown notification and enum forward compatibility | Implemented |
@@ -44,6 +46,9 @@ The machine-readable snapshot in `upstream/python-sdk-contract.json` captures:
   handle.
 - Rust uses an externally managed Codex executable instead of shipping the
   Python runtime wheel.
+- Python probes the experimental schema of an unversioned local checkout before
+  using newer turn fields. Rust rejects those fields for an unversioned runtime;
+  configure a versioned `CodexConfig::codex_bin` instead.
 
 ## Private upstream internals
 
@@ -52,7 +57,7 @@ underscore modules. Python's private goal-operation coalescing and its
 `CodexClient`/`AsyncCodexClient` implementation classes are not exposed as Rust
 API. The public SDK at the pinned revision has no goal method.
 
-Python's private generated bundle contains 826 protocol model classes. Rust
+Python's private generated bundle contains 1,154 protocol model classes. Rust
 models every curated public type and all fields needed by the documented
 workflow. Less common thread items and notification payloads use lossless JSON
 fallbacks, which prevents weekly schema additions from becoming immediate

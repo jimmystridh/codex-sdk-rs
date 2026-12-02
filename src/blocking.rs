@@ -14,7 +14,7 @@ use crate::options::{
 };
 use crate::types::{
     AccountLoginCompletedNotification, CancelLoginAccountResponse, GetAccountResponse,
-    InitializeResponse, Input, ModelListResponse, Notification, ThreadArchiveResponse,
+    InitializeResponse, Input, ModelListResponse, Notification, RunInput, ThreadArchiveResponse,
     ThreadCompactStartResponse, ThreadListResponse, ThreadReadResponse, ThreadSetNameResponse,
     TurnInterruptResponse, TurnResult, TurnSteerResponse,
 };
@@ -239,15 +239,19 @@ impl Thread {
         &self.id
     }
 
-    pub fn run(&self, input: impl Into<Input>) -> Result<TurnResult> {
+    pub fn run(&self, input: impl Into<RunInput>) -> Result<TurnResult> {
         self.core.block_on(self.inner.run(input))
     }
 
-    pub fn run_with(&self, input: impl Into<Input>, options: &TurnOptions) -> Result<TurnResult> {
+    pub fn run_with(
+        &self,
+        input: impl Into<RunInput>,
+        options: &TurnOptions,
+    ) -> Result<TurnResult> {
         self.core.block_on(self.inner.run_with(input, options))
     }
 
-    pub fn turn(&self, input: impl Into<Input>) -> Result<TurnHandle> {
+    pub fn turn(&self, input: impl Into<RunInput>) -> Result<TurnHandle> {
         let handle = self.core.block_on(self.inner.turn(input))?;
         Ok(TurnHandle {
             core: Arc::clone(&self.core),
@@ -257,7 +261,11 @@ impl Thread {
         })
     }
 
-    pub fn turn_with(&self, input: impl Into<Input>, options: &TurnOptions) -> Result<TurnHandle> {
+    pub fn turn_with(
+        &self,
+        input: impl Into<RunInput>,
+        options: &TurnOptions,
+    ) -> Result<TurnHandle> {
         let handle = self.core.block_on(self.inner.turn_with(input, options))?;
         Ok(TurnHandle {
             core: Arc::clone(&self.core),

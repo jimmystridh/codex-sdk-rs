@@ -6,9 +6,9 @@ use std::sync::Arc;
 #[cfg(feature = "blocking")]
 use codex_sdk_rs::{Account, Codex, NotificationPayload};
 use codex_sdk_rs::{
-    ApprovalMode, AsyncCodex, CodexConfig, Error, InputItem, Personality, ReasoningEffort, Sandbox,
-    ThreadForkOptions, ThreadListOptions, ThreadResumeOptions, ThreadSource, ThreadStartOptions,
-    TurnOptions, TurnStatus,
+    ApprovalMode, AsyncCodex, CodexConfig, Error, ExternalMessage, InputItem, Personality,
+    ReasoningEffort, Sandbox, ThreadForkOptions, ThreadListOptions, ThreadResumeOptions,
+    ThreadSource, ThreadStartOptions, TurnOptions, TurnStatus,
 };
 use pretty_assertions::assert_eq;
 use serde_json::Value;
@@ -83,6 +83,17 @@ fn assert_async_wire_contract(messages: &[Value]) {
         serde_json::json!({"networkAccess": false, "type": "readOnly"})
     );
     assert_eq!(turn_start["params"]["input"][1]["type"], "localImage");
+
+    let resume = messages
+        .iter()
+        .find(|message| message["method"] == "thread/resume")
+        .unwrap();
+    assert_eq!(resume["params"]["excludeTurns"], true);
+    let fork = messages
+        .iter()
+        .find(|message| message["method"] == "thread/fork")
+        .unwrap();
+    assert_eq!(fork["params"]["excludeTurns"], false);
 }
 
 #[tokio::test]
@@ -97,7 +108,7 @@ async fn async_lifecycle_options_and_result_collection_match_python_sdk() {
             .unwrap()
             .version
             .as_deref(),
-        Some("0.146.0")
+        Some("0.153.4")
     );
 
     let thread = codex
@@ -144,7 +155,7 @@ async fn async_lifecycle_options_and_result_collection_match_python_sdk() {
             .len(),
         1
     );
-    assert!(thread.read().await.unwrap().thread.turns.is_empty());
+    assert_eq!(thread.read().await.unwrap().thread.turns, Vec::new());
     assert_eq!(codex.thread_list().await.unwrap().data.len(), 1);
     assert_eq!(codex.models().await.unwrap().data[0].id, "mock");
     codex.thread_archive(&thread.id).await.unwrap();
@@ -158,6 +169,7 @@ async fn async_lifecycle_options_and_result_collection_match_python_sdk() {
                 &thread.id,
                 &ThreadResumeOptions {
                     approval_mode: Some(ApprovalMode::DenyAll),
+                    include_turns: Some(false),
                     ..ThreadResumeOptions::default()
                 },
             )
@@ -171,6 +183,7 @@ async fn async_lifecycle_options_and_result_collection_match_python_sdk() {
             .thread_fork_with(
                 &thread.id,
                 &ThreadForkOptions {
+                    include_turns: Some(true),
                     sandbox: Some(Sandbox::FullAccess),
                     ..ThreadForkOptions::default()
                 },
@@ -294,13 +307,13 @@ fn blocking_facade_covers_lifecycle_options_and_handle_accessors() {
     );
     drop(thread.turn("drop-without-consuming").unwrap());
 
-    assert!(!codex.thread_list().unwrap().data.is_empty());
-    assert!(
-        !codex
+    assert_ne!(codex.thread_list().unwrap().data, Vec::new());
+    assert_ne!(
+        codex
             .thread_list_with(&ThreadListOptions::default())
             .unwrap()
-            .data
-            .is_empty()
+            .data,
+        Vec::new()
     );
     assert_eq!(codex.thread_resume(thread.id()).unwrap().id, thread.id);
     assert_eq!(
@@ -339,7 +352,7 @@ async fn lazy_initialization_is_concurrent_and_failures_leave_client_reusable() 
         Err(Error::InvalidConfiguration(_))
     ));
     let (threads, models) = tokio::join!(codex.thread_list(), codex.models());
-    assert!(threads.unwrap().data.is_empty());
+    assert_eq!(threads.unwrap().data, Vec::new());
     assert_eq!(models.unwrap().data[0].id, "mock");
     codex.close().await.unwrap();
     codex.close().await.unwrap();
@@ -482,6 +495,7 @@ async fn list_options_and_device_cancel_serialize_exactly() {
         .thread_list_with(&ThreadListOptions {
             archived: Some(true),
             limit: Some(10),
+            section_id: Some("section-1".into()),
             ..ThreadListOptions::default()
         })
         .await
@@ -500,4 +514,101 @@ async fn list_options_and_device_cancel_serialize_exactly() {
         .unwrap();
     assert_eq!(list["params"]["archived"], true);
     assert_eq!(list["params"]["limit"], 10);
+    assert_eq!(list["params"]["sectionId"], "section-1");
+}
+
+#[tokio::test]
+async fn external_messages_and_new_turn_options_serialize_exactly() {
+    let runtime = MockRuntime::new();
+    let codex = AsyncCodex::connect(runtime.config.clone()).await.unwrap();
+    let thread = codex.thread_start().await.unwrap();
+    assert!(matches!(
+        thread.turn(ExternalMessage::new("  ", "invalid")).await,
+        Err(Error::InvalidConfiguration(message)) if message.contains("tool_name")
+    ));
+    let result = thread
+        .run_with(
+            ExternalMessage::new("notifications", "deployment failed").with_namespace("slack"),
+            &TurnOptions {
+                service_tier: Some("priority".into()),
+                source: Some("automation".into()),
+                turn_service_tier: Some("default".into()),
+                ..TurnOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        result.final_response.as_deref(),
+        Some("reply:deployment failed")
+    );
+    codex.close().await.unwrap();
+
+    let turn = runtime
+        .messages()
+        .into_iter()
+        .find(|message| message["method"] == "turn/start")
+        .unwrap();
+    assert_eq!(turn["params"]["input"], serde_json::json!([]));
+    assert_eq!(
+        turn["params"]["toolOutput"],
+        serde_json::json!({
+            "name": "notifications",
+            "namespace": "slack",
+            "output": "deployment failed"
+        })
+    );
+    assert_eq!(turn["params"]["serviceTier"], "priority");
+    assert_eq!(turn["params"]["serviceTierForTurn"], "default");
+    assert_eq!(turn["params"]["turnTrigger"], "automation");
+}
+
+#[tokio::test]
+async fn joining_an_active_turn_gives_each_handle_an_independent_stream() {
+    let runtime = MockRuntime::new();
+    let codex = AsyncCodex::connect(runtime.config.clone()).await.unwrap();
+    let thread = codex.thread_start().await.unwrap();
+    let original = thread.turn("join-active").await.unwrap();
+    let joined = thread
+        .turn(ExternalMessage::new("notifications", "joined update"))
+        .await
+        .unwrap();
+    assert_eq!(original.id, joined.id);
+
+    let (first, second) = tokio::join!(original.run(), joined.run());
+    let first = first.unwrap();
+    let second = second.unwrap();
+    assert_eq!(first.final_response.as_deref(), Some("reply:joined update"));
+    assert_eq!(first.final_response, second.final_response);
+    assert_eq!(first.items, second.items);
+    assert_eq!(first.usage, second.usage);
+    codex.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn new_options_reject_old_runtimes_before_sending() {
+    let runtime = MockRuntime::new().with_env("MOCK_CODEX_VERSION", "0.149.0");
+    let codex = AsyncCodex::connect(runtime.config.clone()).await.unwrap();
+    let thread = codex.thread_start().await.unwrap();
+
+    assert!(matches!(
+        thread.run(ExternalMessage::new("notifications", "update")).await,
+        Err(Error::InvalidConfiguration(message)) if message.contains("0.151.0 or newer")
+    ));
+    assert!(matches!(
+        codex
+            .thread_resume_with(
+                &thread.id,
+                &ThreadResumeOptions {
+                    include_turns: Some(false),
+                    ..ThreadResumeOptions::default()
+                },
+            )
+            .await,
+        Err(Error::InvalidConfiguration(message)) if message.contains("excludeTurns")
+    ));
+    codex.close().await.unwrap();
+    assert!(runtime.messages().iter().all(|message| {
+        message["method"] != "turn/start" && message["method"] != "thread/resume"
+    }));
 }

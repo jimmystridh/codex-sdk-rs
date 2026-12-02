@@ -1,18 +1,20 @@
 {
   "file_group_sha256": {
-    "package_and_docs": "92de6f9ed542e936c8aafb1cb8bb79519f14a56da2c466e0f54c631a5d4a79cc",
-    "source": "8256d47e4b612c7ca6ee7389175b0465faeb841bbf33eaca789486649b63b57b",
-    "tests": "174c6c0ab687b8de3965f42916f973afc316954f7ea292e9e12d106a8a0b5cae"
+    "package_and_docs": "e88b50042855452104f1000d012da24b7e10f76a200c80eb1b200fbdf07b5068",
+    "source": "0e540de0c449aaca14c04414119787f712a8b616e25a514b6ea28906b59b253e",
+    "tests": "8cb5edd04ee3434fb918e76cf9eac8c9dfd59aefb40b3dc3f620a721c392a5ba"
   },
   "generated_protocol": {
-    "class_count": 826,
-    "sha256": "85e21305e212d00a33e1092f134b71135944cde4dfc711922636b74558b7eab1"
+    "class_count": 1154,
+    "sha256": "6693977bb6e65d2a41bad2f116200f6defc981398c59204a15abcb6a2297547b"
   },
   "notification_models": {
+    "account/gatewayOAuth/changed": "GatewayOAuthChangedNotification",
     "account/login/completed": "AccountLoginCompletedNotification",
     "account/rateLimits/updated": "AccountRateLimitsUpdatedNotification",
     "account/updated": "AccountUpdatedNotification",
     "app/list/updated": "AppListUpdatedNotification",
+    "autoApprovalReview/strictReviewRequired": "StrictReviewRequiredNotification",
     "command/exec/outputDelta": "CommandExecOutputDeltaNotification",
     "configWarning": "ConfigWarningNotification",
     "deprecationNotice": "DeprecationNoticeNotification",
@@ -39,31 +41,49 @@
     "item/reasoning/summaryTextDelta": "ReasoningSummaryTextDeltaNotification",
     "item/reasoning/textDelta": "ReasoningTextDeltaNotification",
     "item/started": "ItemStartedNotification",
+    "mcpServer/event/stream/notification": "McpServerEventStreamNotification",
     "mcpServer/oauthLogin/completed": "McpServerOauthLoginCompletedNotification",
     "mcpServer/startupStatus/updated": "McpServerStatusUpdatedNotification",
     "model/rerouted": "ModelReroutedNotification",
     "model/safetyBuffering/updated": "ModelSafetyBufferingUpdatedNotification",
     "model/verification": "ModelVerificationNotification",
+    "modelProvider/authRecoveryCompleted": "AuthRecoveryNotification",
+    "modelProvider/authRecoveryStarted": "AuthRecoveryNotification",
     "process/exited": "ProcessExitedNotification",
     "process/outputDelta": "ProcessOutputDeltaNotification",
+    "project/changed": "ProjectChangedNotification",
     "remoteControl/status/changed": "RemoteControlStatusChangedNotification",
     "serverRequest/resolved": "ServerRequestResolvedNotification",
     "skills/changed": "SkillsChangedNotification",
     "thread/archived": "ThreadArchivedNotification",
+    "thread/attachment/updated": "ThreadAttachmentUpdatedNotification",
     "thread/closed": "ThreadClosedNotification",
     "thread/compacted": "ContextCompactedNotification",
     "thread/deleted": "ThreadDeletedNotification",
+    "thread/environment/connected": "EnvironmentConnectionNotification",
+    "thread/environment/disconnected": "EnvironmentConnectionNotification",
     "thread/goal/cleared": "ThreadGoalClearedNotification",
     "thread/goal/updated": "ThreadGoalUpdatedNotification",
     "thread/name/updated": "ThreadNameUpdatedNotification",
+    "thread/prediction/updated": "ThreadPredictionUpdatedNotification",
+    "thread/project/updated": "ThreadProjectUpdatedNotification",
+    "thread/queue/changed": "ThreadQueueChangedNotification",
+    "thread/readState/changed": "ThreadReadStateChangedNotification",
     "thread/realtime/closed": "ThreadRealtimeClosedNotification",
     "thread/realtime/error": "ThreadRealtimeErrorNotification",
+    "thread/realtime/item/completed": "ThreadRealtimeItemCompletedNotification",
+    "thread/realtime/item/started": "ThreadRealtimeItemStartedNotification",
+    "thread/realtime/item/transcript/delta": "ThreadRealtimeItemTranscriptDeltaNotification",
     "thread/realtime/itemAdded": "ThreadRealtimeItemAddedNotification",
     "thread/realtime/outputAudio/delta": "ThreadRealtimeOutputAudioDeltaNotification",
     "thread/realtime/sdp": "ThreadRealtimeSdpNotification",
     "thread/realtime/started": "ThreadRealtimeStartedNotification",
     "thread/realtime/transcript/delta": "ThreadRealtimeTranscriptDeltaNotification",
     "thread/realtime/transcript/done": "ThreadRealtimeTranscriptDoneNotification",
+    "thread/reverted": "ThreadRevertedNotification",
+    "thread/sample/textDelta": "ThreadSampleTextDeltaNotification",
+    "thread/search/partial": "ThreadSearchPartialNotification",
+    "thread/section/changed": "ThreadSectionChangedNotification",
     "thread/settings/updated": "ThreadSettingsUpdatedNotification",
     "thread/started": "ThreadStartedNotification",
     "thread/status/changed": "ThreadStatusChangedNotification",
@@ -109,9 +129,9 @@
         "metadata": "def metadata(self) -> InitializeResponse",
         "models": "async def models(self, *, include_hidden: bool=False) -> ModelListResponse",
         "thread_archive": "async def thread_archive(self, thread_id: str) -> ThreadArchiveResponse",
-        "thread_fork": "async def thread_fork(self, thread_id: str, *, approval_mode: ApprovalMode | None=None, base_instructions: str | None=None, config: JsonObject | None=None, cwd: str | None=None, developer_instructions: str | None=None, ephemeral: bool | None=None, model: str | None=None, model_provider: str | None=None, sandbox: Sandbox | None=None, service_tier: str | None=None, thread_source: ThreadSource | None=None) -> AsyncThread",
-        "thread_list": "async def thread_list(self, *, archived: bool | None=None, cursor: str | None=None, cwd: ThreadListCwdFilter | None=None, limit: int | None=None, model_providers: list[str] | None=None, search_term: str | None=None, sort_direction: SortDirection | None=None, sort_key: ThreadSortKey | None=None, source_kinds: list[ThreadSourceKind] | None=None, use_state_db_only: bool | None=None) -> ThreadListResponse",
-        "thread_resume": "async def thread_resume(self, thread_id: str, *, approval_mode: ApprovalMode | None=None, base_instructions: str | None=None, config: JsonObject | None=None, cwd: str | None=None, developer_instructions: str | None=None, model: str | None=None, model_provider: str | None=None, personality: Personality | None=None, sandbox: Sandbox | None=None, service_tier: str | None=None) -> AsyncThread",
+        "thread_fork": "async def thread_fork(self, thread_id: str, *, approval_mode: ApprovalMode | None=None, base_instructions: str | None=None, config: JsonObject | None=None, cwd: str | None=None, developer_instructions: str | None=None, ephemeral: bool | None=None, include_turns: bool | None=None, model: str | None=None, model_provider: str | None=None, sandbox: Sandbox | None=None, service_tier: str | None=None, thread_source: ThreadSource | None=None) -> AsyncThread",
+        "thread_list": "async def thread_list(self, *, archived: bool | None=None, cursor: str | None=None, cwd: ThreadListCwdFilter | None=None, limit: int | None=None, model_providers: list[str] | None=None, search_term: str | None=None, section_id: str | None=None, sort_direction: SortDirection | None=None, sort_key: ThreadSortKey | None=None, source_kinds: list[ThreadSourceKind] | None=None, use_state_db_only: bool | None=None) -> ThreadListResponse",
+        "thread_resume": "async def thread_resume(self, thread_id: str, *, approval_mode: ApprovalMode | None=None, base_instructions: str | None=None, config: JsonObject | None=None, cwd: str | None=None, developer_instructions: str | None=None, include_turns: bool | None=None, model: str | None=None, model_provider: str | None=None, personality: Personality | None=None, sandbox: Sandbox | None=None, service_tier: str | None=None) -> AsyncThread",
         "thread_start": "async def thread_start(self, *, approval_mode: ApprovalMode=ApprovalMode.auto_review, base_instructions: str | None=None, config: JsonObject | None=None, cwd: str | None=None, developer_instructions: str | None=None, ephemeral: bool | None=None, model: str | None=None, model_provider: str | None=None, personality: Personality | None=None, sandbox: Sandbox | None=None, service_name: str | None=None, service_tier: str | None=None, session_start_source: ThreadStartSource | None=None, thread_source: ThreadSource | None=None) -> AsyncThread",
         "thread_unarchive": "async def thread_unarchive(self, thread_id: str) -> AsyncThread"
       }
@@ -138,22 +158,23 @@
       "methods": {
         "compact": "async def compact(self) -> ThreadCompactStartResponse",
         "read": "async def read(self, *, include_turns: bool=False) -> ThreadReadResponse",
-        "run": "async def run(self, input: RunInput, *, approval_mode: ApprovalMode | None=None, cwd: str | None=None, effort: ReasoningEffort | None=None, model: str | None=None, output_schema: JsonObject | None=None, personality: Personality | None=None, sandbox: Sandbox | None=None, service_tier: str | None=None, summary: ReasoningSummary | None=None) -> TurnResult",
+        "run": "async def run(self, input: RunInput, *, approval_mode: ApprovalMode | None=None, cwd: str | None=None, effort: ReasoningEffort | None=None, model: str | None=None, output_schema: JsonObject | None=None, personality: Personality | None=None, sandbox: Sandbox | None=None, service_tier: str | None=None, source: str | None=None, summary: ReasoningSummary | None=None, turn_service_tier: str | None=None) -> TurnResult",
         "set_name": "async def set_name(self, name: str) -> ThreadSetNameResponse",
-        "turn": "async def turn(self, input: RunInput, *, approval_mode: ApprovalMode | None=None, cwd: str | None=None, effort: ReasoningEffort | None=None, model: str | None=None, output_schema: JsonObject | None=None, personality: Personality | None=None, sandbox: Sandbox | None=None, service_tier: str | None=None, summary: ReasoningSummary | None=None) -> AsyncTurnHandle"
+        "turn": "async def turn(self, input: RunInput, *, approval_mode: ApprovalMode | None=None, cwd: str | None=None, effort: ReasoningEffort | None=None, model: str | None=None, output_schema: JsonObject | None=None, personality: Personality | None=None, sandbox: Sandbox | None=None, service_tier: str | None=None, source: str | None=None, summary: ReasoningSummary | None=None, turn_service_tier: str | None=None) -> AsyncTurnHandle"
       }
     },
     "AsyncTurnHandle": {
       "defined_in": "api.py",
       "fields": {
         "_codex": "AsyncCodex",
+        "_subscription": "_TurnSubscription = field(init=False, repr=False, compare=False)",
         "id": "str",
         "thread_id": "str"
       },
       "methods": {
         "interrupt": "async def interrupt(self) -> TurnInterruptResponse",
         "run": "async def run(self) -> TurnResult",
-        "steer": "async def steer(self, input: RunInput) -> TurnSteerResponse",
+        "steer": "async def steer(self, input: Input | str) -> TurnSteerResponse",
         "stream": "async def stream(self) -> AsyncIterator[Notification]"
       }
     },
@@ -182,9 +203,9 @@
         "metadata": "def metadata(self) -> InitializeResponse",
         "models": "def models(self, *, include_hidden: bool=False) -> ModelListResponse",
         "thread_archive": "def thread_archive(self, thread_id: str) -> ThreadArchiveResponse",
-        "thread_fork": "def thread_fork(self, thread_id: str, *, approval_mode: ApprovalMode | None=None, base_instructions: str | None=None, config: JsonObject | None=None, cwd: str | None=None, developer_instructions: str | None=None, ephemeral: bool | None=None, model: str | None=None, model_provider: str | None=None, sandbox: Sandbox | None=None, service_tier: str | None=None, thread_source: ThreadSource | None=None) -> Thread",
-        "thread_list": "def thread_list(self, *, archived: bool | None=None, cursor: str | None=None, cwd: ThreadListCwdFilter | None=None, limit: int | None=None, model_providers: list[str] | None=None, search_term: str | None=None, sort_direction: SortDirection | None=None, sort_key: ThreadSortKey | None=None, source_kinds: list[ThreadSourceKind] | None=None, use_state_db_only: bool | None=None) -> ThreadListResponse",
-        "thread_resume": "def thread_resume(self, thread_id: str, *, approval_mode: ApprovalMode | None=None, base_instructions: str | None=None, config: JsonObject | None=None, cwd: str | None=None, developer_instructions: str | None=None, model: str | None=None, model_provider: str | None=None, personality: Personality | None=None, sandbox: Sandbox | None=None, service_tier: str | None=None) -> Thread",
+        "thread_fork": "def thread_fork(self, thread_id: str, *, approval_mode: ApprovalMode | None=None, base_instructions: str | None=None, config: JsonObject | None=None, cwd: str | None=None, developer_instructions: str | None=None, ephemeral: bool | None=None, include_turns: bool | None=None, model: str | None=None, model_provider: str | None=None, sandbox: Sandbox | None=None, service_tier: str | None=None, thread_source: ThreadSource | None=None) -> Thread",
+        "thread_list": "def thread_list(self, *, archived: bool | None=None, cursor: str | None=None, cwd: ThreadListCwdFilter | None=None, limit: int | None=None, model_providers: list[str] | None=None, search_term: str | None=None, section_id: str | None=None, sort_direction: SortDirection | None=None, sort_key: ThreadSortKey | None=None, source_kinds: list[ThreadSourceKind] | None=None, use_state_db_only: bool | None=None) -> ThreadListResponse",
+        "thread_resume": "def thread_resume(self, thread_id: str, *, approval_mode: ApprovalMode | None=None, base_instructions: str | None=None, config: JsonObject | None=None, cwd: str | None=None, developer_instructions: str | None=None, include_turns: bool | None=None, model: str | None=None, model_provider: str | None=None, personality: Personality | None=None, sandbox: Sandbox | None=None, service_tier: str | None=None) -> Thread",
         "thread_start": "def thread_start(self, *, approval_mode: ApprovalMode=ApprovalMode.auto_review, base_instructions: str | None=None, config: JsonObject | None=None, cwd: str | None=None, developer_instructions: str | None=None, ephemeral: bool | None=None, model: str | None=None, model_provider: str | None=None, personality: Personality | None=None, sandbox: Sandbox | None=None, service_name: str | None=None, service_tier: str | None=None, session_start_source: ThreadStartSource | None=None, thread_source: ThreadSource | None=None) -> Thread",
         "thread_unarchive": "def thread_unarchive(self, thread_id: str) -> Thread"
       }
@@ -226,6 +247,15 @@
         "cancel": "def cancel(self) -> CancelLoginAccountResponse",
         "wait": "def wait(self) -> AccountLoginCompletedNotification"
       }
+    },
+    "ExternalMessage": {
+      "defined_in": "_inputs.py",
+      "fields": {
+        "content": "str | Sequence[JsonObject | FunctionCallOutputContentItem]",
+        "namespace": "str | None = None",
+        "tool_name": "str"
+      },
+      "methods": {}
     },
     "ImageInput": {
       "defined_in": "_inputs.py",
@@ -336,9 +366,9 @@
       "methods": {
         "compact": "def compact(self) -> ThreadCompactStartResponse",
         "read": "def read(self, *, include_turns: bool=False) -> ThreadReadResponse",
-        "run": "def run(self, input: RunInput, *, approval_mode: ApprovalMode | None=None, cwd: str | None=None, effort: ReasoningEffort | None=None, model: str | None=None, output_schema: JsonObject | None=None, personality: Personality | None=None, sandbox: Sandbox | None=None, service_tier: str | None=None, summary: ReasoningSummary | None=None) -> TurnResult",
+        "run": "def run(self, input: RunInput, *, approval_mode: ApprovalMode | None=None, cwd: str | None=None, effort: ReasoningEffort | None=None, model: str | None=None, output_schema: JsonObject | None=None, personality: Personality | None=None, sandbox: Sandbox | None=None, service_tier: str | None=None, source: str | None=None, summary: ReasoningSummary | None=None, turn_service_tier: str | None=None) -> TurnResult",
         "set_name": "def set_name(self, name: str) -> ThreadSetNameResponse",
-        "turn": "def turn(self, input: RunInput, *, approval_mode: ApprovalMode | None=None, cwd: str | None=None, effort: ReasoningEffort | None=None, model: str | None=None, output_schema: JsonObject | None=None, personality: Personality | None=None, sandbox: Sandbox | None=None, service_tier: str | None=None, summary: ReasoningSummary | None=None) -> TurnHandle"
+        "turn": "def turn(self, input: RunInput, *, approval_mode: ApprovalMode | None=None, cwd: str | None=None, effort: ReasoningEffort | None=None, model: str | None=None, output_schema: JsonObject | None=None, personality: Personality | None=None, sandbox: Sandbox | None=None, service_tier: str | None=None, source: str | None=None, summary: ReasoningSummary | None=None, turn_service_tier: str | None=None) -> TurnHandle"
       }
     },
     "TransportClosedError": {
@@ -350,13 +380,14 @@
       "defined_in": "api.py",
       "fields": {
         "_client": "CodexClient",
+        "_subscription": "_TurnSubscription = field(init=False, repr=False, compare=False)",
         "id": "str",
         "thread_id": "str"
       },
       "methods": {
         "interrupt": "def interrupt(self) -> TurnInterruptResponse",
         "run": "def run(self) -> TurnResult",
-        "steer": "def steer(self, input: RunInput) -> TurnSteerResponse",
+        "steer": "def steer(self, input: Input | str) -> TurnSteerResponse",
         "stream": "def stream(self) -> Iterator[Notification]"
       }
     },
@@ -395,6 +426,7 @@
     "Input",
     "InputItem",
     "RunInput",
+    "ExternalMessage",
     "TextInput",
     "ImageInput",
     "LocalImageInput",
@@ -479,8 +511,8 @@
   "schema_version": 1,
   "upstream": {
     "repository": "https://github.com/openai/codex.git",
-    "revision": "f0c30e528a54bdf0fa9a4d52ff74b34383434811",
-    "runtime_version": "0.144.4",
+    "revision": "1396b2e0e72648cb63530dd2e968ee8dd8508da3",
+    "runtime_version": "0.153.4",
     "sdk_path": "sdk/python"
   }
 }

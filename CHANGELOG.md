@@ -5,6 +5,25 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-02
+
+### Added
+
+- `ExternalMessage` for untrusted tool-authority turn input, including
+  structured function-output content.
+- History selection for thread resume/fork, thread-section filtering, per-turn
+  service tiers, and turn source metadata.
+- Independent event subscriptions for multiple handles attached to one turn.
+- Typed current account, plan, thread, turn-lineage, error, and
+  `functionCallOutput` fields from Codex CLI 0.153.4.
+
+### Changed
+
+- Updated the Python SDK compatibility baseline to
+  `openai/codex@1396b2e0e72648cb63530dd2e968ee8dd8508da3` and the recommended CLI
+  to 0.153.4.
+- Expanded the known notification registry from 68 to 88 methods.
+
 ## [0.1.0] - 2026-07-31
 
 ### Added
@@ -17,5 +36,6 @@ All notable changes to this project are documented here. This project follows
   line-coverage gate.
 - Weekly upstream contract drift detection and migration documentation.
 
-[Unreleased]: https://github.com/jimmystridh/codex-sdk-rs/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/jimmystridh/codex-sdk-rs/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/jimmystridh/codex-sdk-rs/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/jimmystridh/codex-sdk-rs/releases/tag/v0.1.0

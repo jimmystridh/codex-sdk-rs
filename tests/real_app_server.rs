@@ -13,7 +13,7 @@ async fn installed_codex_initializes_and_lists_models() {
     let server = metadata.server_info.unwrap();
     assert!(server.name.is_some());
     assert!(server.version.is_some());
-    assert!(!codex.models().await.unwrap().data.is_empty());
+    assert_ne!(codex.models().await.unwrap().data, Vec::new());
     codex.close().await.unwrap();
 }
 
@@ -31,11 +31,20 @@ async fn installed_codex_runs_an_authenticated_turn_end_to_end() {
         codex.account().await.unwrap().account.is_some(),
         "Codex must be authenticated before running real integration tests"
     );
+    let models = codex.models().await.unwrap().data;
+    let model = models
+        .iter()
+        .find(|model| model.is_default && !model.hidden)
+        .or_else(|| models.iter().find(|model| !model.hidden))
+        .expect("Codex must advertise at least one visible model")
+        .model
+        .clone();
 
     let thread = codex
         .thread_start_with(&ThreadStartOptions {
             approval_mode: ApprovalMode::DenyAll,
             ephemeral: Some(true),
+            model: Some(model),
             sandbox: Some(Sandbox::ReadOnly),
             ..ThreadStartOptions::default()
         })
@@ -54,7 +63,7 @@ async fn installed_codex_runs_an_authenticated_turn_end_to_end() {
         result.final_response.as_deref().map(str::trim),
         Some("CODEX_RUST_SDK_E2E_OK")
     );
-    assert!(!result.items.is_empty());
+    assert_ne!(result.items, Vec::new());
     assert!(result.usage.is_some());
     codex.close().await.unwrap();
 }

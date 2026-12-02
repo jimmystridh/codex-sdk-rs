@@ -55,6 +55,8 @@ pub struct ThreadListOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub search_term: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub section_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sort_direction: Option<SortDirection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sort_key: Option<ThreadSortKey>,
@@ -77,6 +79,8 @@ pub struct ThreadResumeOptions {
     pub cwd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub developer_instructions: Option<String>,
+    #[serde(skip)]
+    pub include_turns: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -104,6 +108,8 @@ pub struct ThreadForkOptions {
     pub developer_instructions: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ephemeral: Option<bool>,
+    #[serde(skip)]
+    pub include_turns: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -135,8 +141,12 @@ pub struct TurnOptions {
     pub sandbox: Option<Sandbox>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<String>,
+    #[serde(rename = "turnTrigger", skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<ReasoningSummary>,
+    #[serde(rename = "serviceTierForTurn", skip_serializing_if = "Option::is_none")]
+    pub turn_service_tier: Option<String>,
 }
 
 pub(crate) fn serialize_options<T: Serialize>(options: &T) -> crate::Result<Map<String, Value>> {
@@ -176,6 +186,15 @@ pub(crate) fn apply_sandbox_policy(values: &mut Map<String, Value>, sandbox: Opt
     }
 }
 
+pub(crate) fn apply_history_selection(
+    values: &mut Map<String, Value>,
+    include_turns: Option<bool>,
+) {
+    if let Some(include_turns) = include_turns {
+        values.insert("excludeTurns".into(), Value::Bool(!include_turns));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,6 +218,7 @@ mod tests {
         apply_approval_mode(&mut values, None);
         apply_sandbox_mode(&mut values, None);
         apply_sandbox_policy(&mut values, None);
+        apply_history_selection(&mut values, None);
         assert!(values.is_empty());
 
         apply_approval_mode(&mut values, Some(ApprovalMode::AutoReview));
@@ -220,6 +240,10 @@ mod tests {
                 "writableRoots":[]
             })
         );
+        apply_history_selection(&mut values, Some(true));
+        assert_eq!(values["excludeTurns"], false);
+        apply_history_selection(&mut values, Some(false));
+        assert_eq!(values["excludeTurns"], true);
     }
 
     #[test]
