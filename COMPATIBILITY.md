@@ -49,6 +49,18 @@ The machine-readable snapshot in `upstream/python-sdk-contract.json` captures:
 - Python probes the experimental schema of an unversioned local checkout before
   using newer turn fields. Rust rejects those fields for an unversioned runtime;
   configure a versioned `CodexConfig::codex_bin` instead.
+- JSON-RPC code `-32001` without data counts as overload. The app server sends
+  it that way whenever a queue or limit is full, while Python looks for
+  `server_overloaded` in the error data and never retries it.
+- `RetryPolicy::max_delay` bounds each wait including jitter. Python adds jitter
+  after applying the maximum.
+- After the connection has failed, every call returns `Error::TransportClosed`.
+  Python calls made after its reader thread has ended wait forever.
+- One task writes to the app server, so an approval reply queued behind a large
+  request does not stop the reader. Python's reader waits for the write lock.
+- `Debug` output of `CodexConfig` shows the names of environment variables and
+  config overrides without their values. `Debug` output of login handles and
+  errors about login responses leave out links and codes.
 
 ## Private upstream internals
 

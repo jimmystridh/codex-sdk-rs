@@ -454,16 +454,13 @@ impl AsyncThread {
                 params.insert("toolOutput".into(), Value::Object(tool_output));
             }
         }
-        let cursors = transport.turn_cursors(&self.id);
+        let turn_request = transport.begin_turn_request(&self.id);
         self.codex
             .validate_runtime_options("turn/start", Some(&Value::Object(params.clone())))?;
         let response: TurnStartResponse = transport
             .request("turn/start", Some(Value::Object(params)))
             .await?;
-        let subscription = transport.subscribe_turn(
-            &response.turn.id,
-            cursors.get(&response.turn.id).copied().unwrap_or(0),
-        );
+        let subscription = turn_request.subscribe(&response.turn.id);
         Ok(AsyncTurnHandle {
             codex: self.codex.clone(),
             thread_id: self.id.clone(),
@@ -610,10 +607,9 @@ impl Stream for TurnStream {
         }
         match Pin::new(&mut self.receiver).poll_next(context) {
             Poll::Ready(Some(Ok(notification))) => {
-                if matches!(
-                    &notification.payload,
-                    NotificationPayload::TurnCompleted(value) if value.turn.id == self.turn_id
-                ) {
+                if notification.method == "turn/completed"
+                    && notification.turn_id() == Some(&self.turn_id)
+                {
                     self.completed = true;
                 }
                 Poll::Ready(Some(Ok(notification)))

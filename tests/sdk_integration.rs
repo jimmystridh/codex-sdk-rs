@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 #[cfg(feature = "blocking")]
 use codex_sdk_rs::{Account, Codex, NotificationPayload};
@@ -611,4 +612,63 @@ async fn new_options_reject_old_runtimes_before_sending() {
     assert!(runtime.messages().iter().all(|message| {
         message["method"] != "turn/start" && message["method"] != "thread/resume"
     }));
+}
+
+#[tokio::test]
+async fn login_links_and_codes_stay_out_of_errors_and_debug_output() {
+    fn assert_hidden(text: &str) {
+        for secret in ["example.test", "ABCD-EFGH", "12345678"] {
+            assert!(!text.contains(secret), "{text}");
+        }
+    }
+
+    let runtime = MockRuntime::new();
+    let codex = AsyncCodex::connect(runtime.config.clone()).await.unwrap();
+    assert_hidden(&format!("{:?}", codex.login_chatgpt().await.unwrap()));
+    assert_hidden(&format!(
+        "{:?}",
+        codex.login_chatgpt_device_code().await.unwrap()
+    ));
+    codex.close().await.unwrap();
+
+    for mode in [
+        "MOCK_CODEX_SWAPPED_LOGIN_TYPES",
+        "MOCK_CODEX_NUMERIC_USER_CODE",
+    ] {
+        let runtime = MockRuntime::new().with_env(mode, "1");
+        let codex = AsyncCodex::connect(runtime.config.clone()).await.unwrap();
+        for error in [
+            codex.login_chatgpt().await.unwrap_err(),
+            codex.login_chatgpt_device_code().await.unwrap_err(),
+        ] {
+            assert_hidden(&format!("{error} {error:?}"));
+        }
+        codex.close().await.unwrap();
+    }
+}
+
+#[test]
+#[cfg(feature = "blocking")]
+fn blocking_login_handles_hide_links_and_codes_in_debug_output() {
+    let runtime = MockRuntime::new();
+    let codex = Codex::new(runtime.config.clone()).unwrap();
+    let browser = format!("{:?}", codex.login_chatgpt().unwrap());
+    let device = format!("{:?}", codex.login_chatgpt_device_code().unwrap());
+    for debug in [browser, device] {
+        assert!(!debug.contains("example.test"), "{debug}");
+        assert!(!debug.contains("ABCD-EFGH"), "{debug}");
+    }
+    codex.close().unwrap();
+}
+
+#[tokio::test]
+async fn a_turn_completed_with_an_unknown_status_ends_the_stream() {
+    let runtime = MockRuntime::new();
+    let codex = AsyncCodex::connect(runtime.config.clone()).await.unwrap();
+    let thread = codex.thread_start().await.unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(10), thread.run("future-status"))
+        .await
+        .expect("the turn never ended");
+    assert!(matches!(result, Err(Error::MissingTurnCompletion)));
+    codex.close().await.unwrap();
 }

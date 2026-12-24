@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,9 @@ if startup_mode == "scalar-json":
 if startup_mode == "stderr":
     for index in range(405):
         print(f"stderr-{index}", file=sys.stderr, flush=True)
+if startup_mode == "binary-stderr":
+    sys.stderr.buffer.write(b"\xff\n" + (b"x" * 80 + b"\n") * 10_000)
+    sys.stderr.flush()
 
 
 def send(message: dict[str, Any]) -> None:
@@ -109,6 +113,17 @@ def emit_turn(thread_id: str, turn_id: str, prompt: str) -> None:
                         "failed",
                         error={"message": "mock failure"},
                     ),
+                },
+            }
+        )
+        return
+    if prompt == "future-status":
+        send(
+            {
+                "method": "turn/completed",
+                "params": {
+                    "threadId": thread_id,
+                    "turn": turn_record(turn_id, "paused"),
                 },
             }
         )
@@ -442,6 +457,19 @@ for raw_line in sys.stdin:
         send({"id": request_id, "result": {"turnId": params["expectedTurnId"]}})
     elif method == "turn/interrupt":
         send({"id": request_id, "result": {}})
+    elif method == "test/pause":
+        time.sleep(params["seconds"])
+        send({"id": request_id, "result": {}})
+    elif method == "test/flood":
+        time.sleep(0.3)
+        send({"id": "flood-approval", "method": "item/fileChange/requestApproval", "params": {}})
+        for index in range(20_000):
+            send({"method": "warning", "params": {"message": f"flood-{index}-{'x' * 80}"}})
+        send({"id": request_id, "result": {}})
+    elif method == "test/garbage":
+        time.sleep(0.3)
+        print("not-json", flush=True)
+        time.sleep(params["seconds"])
     else:
         send(
             {
