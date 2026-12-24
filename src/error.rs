@@ -4,6 +4,9 @@ use thiserror::Error;
 /// SDK result type.
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Sent when one of the app server's bounded queues or limits is full.
+const OVERLOADED_ERROR_CODE: i64 = -32001;
+
 /// Typed classification for JSON-RPC failures.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum JsonRpcErrorKind {
@@ -30,7 +33,10 @@ pub struct JsonRpcError {
 impl JsonRpcError {
     pub(crate) fn new(code: i64, message: String, data: Option<Value>) -> Self {
         let retry_limit = contains_retry_limit_text(&message);
-        let overloaded = data.as_ref().is_some_and(is_server_overloaded);
+        let overloaded = match &data {
+            None | Some(Value::Null) => code == OVERLOADED_ERROR_CODE,
+            Some(data) => is_server_overloaded(data),
+        };
         let kind = match code {
             -32700 => JsonRpcErrorKind::Parse,
             -32600 => JsonRpcErrorKind::InvalidRequest,
@@ -139,6 +145,19 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn recognizes_the_overload_error_the_app_server_sends_without_data() {
+        for data in [None, Some(Value::Null)] {
+            let error = JsonRpcError::new(-32001, "Server overloaded; retry later.".into(), data);
+            assert_eq!(error.kind, JsonRpcErrorKind::ServerBusy);
+            assert!(is_retryable_error(&Error::JsonRpc(error)));
+        }
+
+        let other = JsonRpcError::new(-32002, "not ready".into(), None);
+        assert_eq!(other.kind, JsonRpcErrorKind::Server);
+        assert!(!is_retryable_error(&Error::JsonRpc(other)));
     }
 
     #[test]

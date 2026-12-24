@@ -791,7 +791,8 @@ where
                 let jitter = capped.as_secs_f64()
                     * policy.jitter_ratio
                     * (rand::random::<f64>() * 2.0 - 1.0);
-                let sleep = (capped.as_secs_f64() + jitter).max(0.0);
+                let sleep =
+                    (capped.as_secs_f64() + jitter).clamp(0.0, policy.max_delay.as_secs_f64());
                 if sleep > 0.0 {
                     tokio::time::sleep(Duration::from_secs_f64(sleep)).await;
                 }
@@ -1062,5 +1063,40 @@ mod tests {
             non_retryable,
             Err(Error::InvalidConfiguration(message)) if message == "stop"
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retry_waits_never_exceed_the_maximum_delay() {
+        let max_delay = Duration::from_secs(2);
+        let mut last_attempt: Option<tokio::time::Instant> = None;
+        let mut waits = Vec::new();
+        let _ = retry_on_overload(
+            RetryPolicy {
+                max_attempts: 40,
+                initial_delay: max_delay,
+                max_delay,
+                jitter_ratio: 1.0,
+            },
+            || {
+                let now = tokio::time::Instant::now();
+                waits.extend(last_attempt.replace(now).map(|last| now - last));
+                async {
+                    Err::<(), _>(Error::JsonRpc(crate::JsonRpcError::new(
+                        -32001,
+                        "busy".into(),
+                        Some(json!("server_overloaded")),
+                    )))
+                }
+            },
+        )
+        .await;
+        assert_eq!(waits.len(), 39);
+        let timer_resolution = Duration::from_millis(1);
+        assert!(
+            waits
+                .iter()
+                .all(|wait| *wait <= max_delay + timer_resolution),
+            "{waits:?}"
+        );
     }
 }

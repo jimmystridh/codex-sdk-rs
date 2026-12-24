@@ -5,6 +5,12 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Recognize the app server's overload error, so that `retry_on_overload` retries
+  it.
+- Keep retry waits within `RetryPolicy::max_delay`, including jitter.
+
 ## [0.1.1] - 2026-12-02
 
 ### Added
