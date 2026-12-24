@@ -28,12 +28,17 @@ pub struct CodexConfig {
 
 impl std::fmt::Debug for CodexConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let config_keys: Vec<_> = self
+            .config_overrides
+            .iter()
+            .map(|setting| setting.split_once('=').map_or(&**setting, |(key, _)| key))
+            .collect();
         f.debug_struct("CodexConfig")
             .field("codex_bin", &self.codex_bin)
             .field("launch_args_override", &self.launch_args_override)
-            .field("config_overrides", &self.config_overrides)
+            .field("config_overrides", &config_keys)
             .field("cwd", &self.cwd)
-            .field("env", &self.env)
+            .field("env", &self.env.keys())
             .field("client_name", &self.client_name)
             .field("client_title", &self.client_title)
             .field("client_version", &self.client_version)
@@ -85,5 +90,22 @@ mod tests {
             (config.approval_handler)("future/request", None).unwrap(),
             serde_json::json!({})
         );
+    }
+
+    #[test]
+    fn debug_output_names_settings_without_their_values() {
+        let mut config = CodexConfig {
+            config_overrides: vec!["provider.token=\"override-secret\"".into(), "flag".into()],
+            ..CodexConfig::default()
+        };
+        config
+            .env
+            .insert("OPENAI_API_KEY".into(), "env-secret".into());
+
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("secret"), "{debug}");
+        assert!(debug.contains("OPENAI_API_KEY"));
+        assert!(debug.contains("provider.token"));
+        assert!(debug.contains("flag"));
     }
 }

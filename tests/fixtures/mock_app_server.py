@@ -231,6 +231,21 @@ for raw_line in sys.stdin:
         if os.environ.get("MOCK_CODEX_WRONG_LOGIN_TYPE"):
             send({"id": request_id, "result": {"type": "apiKey"}})
             continue
+        if os.environ.get("MOCK_CODEX_SWAPPED_LOGIN_TYPES"):
+            login_type = "chatgptDeviceCode" if login_type == "chatgpt" else "chatgpt"
+        if os.environ.get("MOCK_CODEX_NUMERIC_USER_CODE"):
+            send(
+                {
+                    "id": request_id,
+                    "result": {
+                        "loginId": "login-device",
+                        "type": "chatgptDeviceCode",
+                        "userCode": 12345678,
+                        "verificationUrl": "https://example.test/device",
+                    },
+                }
+            )
+            continue
         if login_type == "apiKey":
             account = {"type": "apiKey"}
             send({"id": request_id, "result": {"type": "apiKey"}})

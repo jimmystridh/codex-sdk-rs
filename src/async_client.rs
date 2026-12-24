@@ -97,23 +97,30 @@ impl AsyncCodex {
     }
 
     pub async fn login_api_key(&self, api_key: impl Into<String>) -> Result<()> {
-        let _: LoginStartResponse = self
-            .request(
-                "account/login/start",
-                Some(json!({"type": "apiKey", "apiKey": api_key.into()})),
-            )
+        self.start_login(json!({"type": "apiKey", "apiKey": api_key.into()}))
             .await?;
         Ok(())
     }
 
+    /// Reports an unreadable response without quoting it, since it can hold login links and codes.
+    async fn start_login(&self, params: Value) -> Result<LoginStartResponse> {
+        self.request("account/login/start", Some(params))
+            .await
+            .map_err(|error| match error {
+                Error::InvalidResponse { method, .. } => Error::InvalidResponse {
+                    method,
+                    message: "unreadable login response".into(),
+                },
+                error => error,
+            })
+    }
+
     pub async fn login_chatgpt(&self) -> Result<AsyncChatgptLoginHandle> {
-        let response: LoginStartResponse = self
-            .request("account/login/start", Some(json!({"type": "chatgpt"})))
-            .await?;
+        let response = self.start_login(json!({"type": "chatgpt"})).await?;
         let LoginStartResponse::Chatgpt { login_id, auth_url } = response else {
             return Err(Error::InvalidResponse {
                 method: "account/login/start",
-                message: format!("expected chatgpt response, got {response:?}"),
+                message: "expected chatgpt response, got another login type".into(),
             });
         };
         let receiver = self.transport().await?.subscribe_login(&login_id)?;
@@ -126,11 +133,8 @@ impl AsyncCodex {
     }
 
     pub async fn login_chatgpt_device_code(&self) -> Result<AsyncDeviceCodeLoginHandle> {
-        let response: LoginStartResponse = self
-            .request(
-                "account/login/start",
-                Some(json!({"type": "chatgptDeviceCode"})),
-            )
+        let response = self
+            .start_login(json!({"type": "chatgptDeviceCode"}))
             .await?;
         let LoginStartResponse::ChatgptDeviceCode {
             login_id,
@@ -140,7 +144,7 @@ impl AsyncCodex {
         else {
             return Err(Error::InvalidResponse {
                 method: "account/login/start",
-                message: format!("expected chatgptDeviceCode response, got {response:?}"),
+                message: "expected chatgptDeviceCode response, got another login type".into(),
             });
         };
         let receiver = self.transport().await?.subscribe_login(&login_id)?;
@@ -627,12 +631,19 @@ impl Drop for TurnStream {
 }
 
 /// Live browser-based login attempt.
-#[derive(Debug)]
 pub struct AsyncChatgptLoginHandle {
     codex: AsyncCodex,
     pub login_id: String,
     pub auth_url: String,
     receiver: Mutex<Option<NotificationReceiver>>,
+}
+
+impl std::fmt::Debug for AsyncChatgptLoginHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AsyncChatgptLoginHandle")
+            .field("login_id", &self.login_id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl AsyncChatgptLoginHandle {
@@ -660,13 +671,20 @@ impl Drop for AsyncChatgptLoginHandle {
 }
 
 /// Live device-code login attempt.
-#[derive(Debug)]
 pub struct AsyncDeviceCodeLoginHandle {
     codex: AsyncCodex,
     pub login_id: String,
     pub verification_url: String,
     pub user_code: String,
     receiver: Mutex<Option<NotificationReceiver>>,
+}
+
+impl std::fmt::Debug for AsyncDeviceCodeLoginHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AsyncDeviceCodeLoginHandle")
+            .field("login_id", &self.login_id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl AsyncDeviceCodeLoginHandle {
@@ -879,7 +897,7 @@ fn runtime_supports_new_options(version: &str) -> bool {
     candidate > (0, 151, 0) || (candidate == (0, 151, 0) && !version.contains('-'))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(tag = "type")]
 enum LoginStartResponse {
     #[serde(rename = "apiKey")]

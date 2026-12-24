@@ -10,6 +10,8 @@ All notable changes to this project are documented here. This project follows
 - Recognize the app server's overload error, so that `retry_on_overload` retries
   it.
 - Keep retry waits within `RetryPolicy::max_delay`, including jitter.
+- Leave login links, device codes, environment values, and config override values
+  out of `Debug` output and login errors.
 
 ## [0.1.1] - 2026-12-02
 

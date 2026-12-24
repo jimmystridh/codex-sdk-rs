@@ -347,12 +347,19 @@ impl Iterator for TurnIter {
 }
 
 /// Synchronous browser-login handle.
-#[derive(Debug)]
 pub struct ChatgptLoginHandle {
     core: Arc<BlockingCore>,
     handle: AsyncChatgptLoginHandle,
     pub login_id: String,
     pub auth_url: String,
+}
+
+impl std::fmt::Debug for ChatgptLoginHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChatgptLoginHandle")
+            .field("login_id", &self.login_id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ChatgptLoginHandle {
@@ -374,13 +381,20 @@ impl ChatgptLoginHandle {
 }
 
 /// Synchronous device-code login handle.
-#[derive(Debug)]
 pub struct DeviceCodeLoginHandle {
     core: Arc<BlockingCore>,
     handle: AsyncDeviceCodeLoginHandle,
     pub login_id: String,
     pub verification_url: String,
     pub user_code: String,
+}
+
+impl std::fmt::Debug for DeviceCodeLoginHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceCodeLoginHandle")
+            .field("login_id", &self.login_id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl DeviceCodeLoginHandle {
