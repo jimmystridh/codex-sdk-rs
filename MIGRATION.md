@@ -136,7 +136,8 @@ Python uses an exception hierarchy. Rust uses one `Error` enum:
   JSON-RPC exception subclasses.
 - `JsonRpcErrorKind` distinguishes parse, invalid request, invalid params,
   internal, overload, retry exhaustion, and other server failures.
-- `is_retryable_error(&error)` retains Python's overload classification.
+- `is_retryable_error(&error)` retains Python's overload classification and also
+  recognizes the app server's own overload error, code `-32001` without data.
 - `retry_on_overload(policy, operation).await` is the async retry helper.
 
 Match error variants rather than catching exception classes.
