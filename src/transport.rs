@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -30,17 +30,20 @@ struct TurnState {
     thread_id: Option<String>,
     events: Vec<Notification>,
     routes: HashMap<u64, NotificationSender>,
-    completed: bool,
 }
 
 #[derive(Debug)]
 struct Router {
     responses: Mutex<HashMap<String, oneshot::Sender<Result<Value>>>>,
     turn_states: Mutex<HashMap<String, TurnState>>,
+    /// Turn requests in flight per thread. Locked after `turn_states`.
+    turn_requests: Mutex<HashMap<String, usize>>,
     next_turn_subscription: AtomicU64,
     login_routes: Mutex<HashMap<String, NotificationSender>>,
     pending_logins: Mutex<HashMap<String, VecDeque<Notification>>>,
     global_tx: NotificationSender,
+    /// Set before the routes are drained, so a waiter is either drained or sees it.
+    failure: OnceLock<String>,
 }
 
 impl Router {
@@ -48,18 +51,31 @@ impl Router {
         Self {
             responses: Mutex::new(HashMap::new()),
             turn_states: Mutex::new(HashMap::new()),
+            turn_requests: Mutex::new(HashMap::new()),
             next_turn_subscription: AtomicU64::new(1),
             login_routes: Mutex::new(HashMap::new()),
             pending_logins: Mutex::new(HashMap::new()),
             global_tx,
+            failure: OnceLock::new(),
         }
     }
 
+    fn failure(&self) -> Option<Error> {
+        self.failure
+            .get()
+            .map(|reason| Error::TransportClosed(reason.clone()))
+    }
+
     fn register_response(&self, id: String, sender: oneshot::Sender<Result<Value>>) {
-        self.responses
+        let mut responses = self
+            .responses
             .lock()
-            .expect("response router lock poisoned")
-            .insert(id, sender);
+            .expect("response router lock poisoned");
+        if let Some(failure) = self.failure() {
+            let _ = sender.send(Err(failure));
+        } else {
+            responses.insert(id, sender);
+        }
     }
 
     fn discard_response(&self, id: &str) {
@@ -102,14 +118,50 @@ impl Router {
         let _ = sender.send(result);
     }
 
-    fn turn_cursors(&self, thread_id: &str) -> HashMap<String, usize> {
-        self.turn_states
+    fn begin_turn_request(&self, thread_id: &str) -> HashMap<String, usize> {
+        let states = self.turn_states.lock().expect("turn router lock poisoned");
+        *self
+            .turn_requests
             .lock()
-            .expect("turn router lock poisoned")
+            .expect("turn request lock poisoned")
+            .entry(thread_id.to_owned())
+            .or_default() += 1;
+        states
             .iter()
-            .filter(|(_, state)| state.thread_id.as_deref() == Some(thread_id))
             .map(|(turn_id, state)| (turn_id.clone(), state.events.len()))
             .collect()
+    }
+
+    fn end_turn_request(&self, thread_id: &str) {
+        let mut states = self.turn_states.lock().expect("turn router lock poisoned");
+        let mut requests = self
+            .turn_requests
+            .lock()
+            .expect("turn request lock poisoned");
+        if let Some(count) = requests.get_mut(thread_id) {
+            *count -= 1;
+            if *count == 0 {
+                requests.remove(thread_id);
+            }
+        }
+        drop(requests);
+        states.retain(|_, state| self.keep_turn(state));
+    }
+
+    /// Drops events no turn request can still ask for, and tells whether the turn is in use.
+    fn keep_turn(&self, state: &mut TurnState) -> bool {
+        let requests = self
+            .turn_requests
+            .lock()
+            .expect("turn request lock poisoned");
+        let requested = state
+            .thread_id
+            .as_ref()
+            .map_or(!requests.is_empty(), |id| requests.contains_key(id));
+        if !requested {
+            state.events.clear();
+        }
+        requested || !state.routes.is_empty()
     }
 
     fn subscribe_turn(&self, turn_id: &str, cursor: usize) -> TurnSubscription {
@@ -120,7 +172,11 @@ impl Router {
         for notification in state.events.iter().skip(cursor) {
             let _ = sender.send(Ok(notification.clone()));
         }
-        state.routes.insert(id, sender);
+        if let Some(failure) = self.failure() {
+            let _ = sender.send(Err(failure));
+        } else {
+            state.routes.insert(id, sender);
+        }
         TurnSubscription { id, receiver }
     }
 
@@ -128,7 +184,7 @@ impl Router {
         let mut states = self.turn_states.lock().expect("turn router lock poisoned");
         let remove = states.get_mut(turn_id).is_some_and(|state| {
             state.routes.remove(&subscription_id);
-            state.completed && state.routes.is_empty()
+            !self.keep_turn(state)
         });
         if remove {
             states.remove(turn_id);
@@ -144,8 +200,10 @@ impl Router {
         if routes.contains_key(login_id) {
             return Err(Error::StreamConsumed);
         }
+        if let Some(failure) = self.failure() {
+            return Err(failure);
+        }
         routes.insert(login_id.to_owned(), sender.clone());
-        drop(routes);
 
         if let Some(pending) = self
             .pending_logins
@@ -173,13 +231,11 @@ impl Router {
 
     fn route_notification(&self, notification: Notification) {
         if let Some(login_id) = notification.login_id().map(str::to_owned) {
-            let sender = self
+            let routes = self
                 .login_routes
                 .lock()
-                .expect("login router lock poisoned")
-                .get(&login_id)
-                .cloned();
-            if let Some(sender) = sender {
+                .expect("login router lock poisoned");
+            if let Some(sender) = routes.get(&login_id) {
                 let _ = sender.send(Ok(notification));
             } else {
                 self.pending_logins
@@ -194,15 +250,16 @@ impl Router {
 
         if let Some(turn_id) = notification.turn_id().map(str::to_owned) {
             let thread_id = notification.thread_id().map(str::to_owned);
-            let completed = notification.method == "turn/completed";
             let mut states = self.turn_states.lock().expect("turn router lock poisoned");
-            let state = states.entry(turn_id).or_default();
+            let state = states.entry(turn_id.clone()).or_default();
             state.thread_id = thread_id.or_else(|| state.thread_id.clone());
             state.events.push(notification.clone());
             state
                 .routes
                 .retain(|_, sender| sender.send(Ok(notification.clone())).is_ok());
-            state.completed |= completed;
+            if !self.keep_turn(state) {
+                states.remove(&turn_id);
+            }
             return;
         }
 
@@ -210,6 +267,9 @@ impl Router {
     }
 
     fn fail_all(&self, reason: &str) {
+        if self.failure.set(reason.into()).is_err() {
+            return;
+        }
         let responses = std::mem::take(
             &mut *self
                 .responses
@@ -220,13 +280,15 @@ impl Router {
             let _ = sender.send(Err(Error::TransportClosed(reason.into())));
         }
 
-        let turn_states =
-            std::mem::take(&mut *self.turn_states.lock().expect("turn router lock poisoned"));
-        for state in turn_states.into_values() {
-            for sender in state.routes.into_values() {
-                let _ = sender.send(Err(Error::TransportClosed(reason.into())));
-            }
-        }
+        self.turn_states
+            .lock()
+            .expect("turn router lock poisoned")
+            .retain(|_, state| {
+                for (_, sender) in state.routes.drain() {
+                    let _ = sender.send(Err(Error::TransportClosed(reason.into())));
+                }
+                self.keep_turn(state)
+            });
 
         let login_routes = std::mem::take(
             &mut *self
@@ -248,6 +310,40 @@ impl Router {
     }
 }
 
+struct FailOnDrop(Arc<Router>);
+
+impl Drop for FailOnDrop {
+    fn drop(&mut self) {
+        self.0.fail_all("Codex reader stopped");
+    }
+}
+
+/// Keeps a thread's turn events from before a turn request until its caller has subscribed.
+#[derive(Debug)]
+pub(crate) struct TurnRequest {
+    router: Arc<Router>,
+    thread_id: String,
+    cursors: HashMap<String, usize>,
+}
+
+impl TurnRequest {
+    pub(crate) fn subscribe(self, turn_id: &str) -> TurnSubscription {
+        let cursor = self.cursors.get(turn_id).copied().unwrap_or(0);
+        self.router.subscribe_turn(turn_id, cursor)
+    }
+}
+
+impl Drop for TurnRequest {
+    fn drop(&mut self) {
+        self.router.end_turn_request(&self.thread_id);
+    }
+}
+
+struct Outgoing {
+    line: Vec<u8>,
+    written: oneshot::Sender<Result<()>>,
+}
+
 fn request_id_key(value: &Value) -> String {
     value
         .as_str()
@@ -256,9 +352,10 @@ fn request_id_key(value: &Value) -> String {
 
 struct Inner {
     child: AsyncMutex<Option<Child>>,
-    writer: Arc<AsyncMutex<Option<ChildStdin>>>,
+    writer: mpsc::UnboundedSender<Outgoing>,
     router: Arc<Router>,
     global_rx: AsyncMutex<NotificationReceiver>,
+    writer_task: AsyncMutex<Option<JoinHandle<()>>>,
     reader_task: AsyncMutex<Option<JoinHandle<()>>>,
     stderr_task: AsyncMutex<Option<JoinHandle<()>>>,
     request_id: AtomicU64,
@@ -315,13 +412,14 @@ impl Transport {
 
         let (global_tx, global_rx) = mpsc::unbounded_channel();
         let router = Arc::new(Router::new(global_tx));
-        let writer = Arc::new(AsyncMutex::new(Some(stdin)));
+        let (writer, outgoing) = mpsc::unbounded_channel();
         let stderr_lines = Arc::new(Mutex::new(VecDeque::with_capacity(400)));
 
+        let writer_task = tokio::spawn(writer_loop(stdin, outgoing, Arc::clone(&router)));
         let reader_task = tokio::spawn(reader_loop(
             stdout,
             Arc::clone(&router),
-            Arc::clone(&writer),
+            writer.downgrade(),
             Arc::clone(&config.approval_handler),
             Arc::clone(&stderr_lines),
         ));
@@ -333,6 +431,7 @@ impl Transport {
                 writer,
                 router,
                 global_rx: AsyncMutex::new(global_rx),
+                writer_task: AsyncMutex::new(Some(writer_task)),
                 reader_task: AsyncMutex::new(Some(reader_task)),
                 stderr_task: AsyncMutex::new(Some(stderr_task)),
                 request_id: AtomicU64::new(1),
@@ -366,7 +465,7 @@ impl Transport {
             .request_id
             .fetch_add(1, Ordering::Relaxed)
             .to_string();
-        let (sender, receiver) = oneshot::channel();
+        let (sender, mut receiver) = oneshot::channel();
         self.inner.router.register_response(id.clone(), sender);
 
         let mut message = Map::new();
@@ -376,13 +475,19 @@ impl Transport {
             message.insert("params".into(), params);
         }
 
-        if let Err(error) = write_message(&self.inner.writer, Value::Object(message)).await {
-            self.inner.router.discard_response(&id);
-            return Err(error);
-        }
-        receiver
-            .await
-            .map_err(|_| Error::TransportClosed("response router stopped".into()))?
+        let message = Value::Object(message);
+        let response = tokio::select! {
+            biased;
+            response = &mut receiver => response,
+            written = write_message(&self.inner.writer, &message) => {
+                if let Err(error) = written {
+                    self.inner.router.discard_response(&id);
+                    return Err(error);
+                }
+                receiver.await
+            }
+        };
+        response.map_err(|_| Error::TransportClosed("response router stopped".into()))?
     }
 
     pub(crate) async fn notify(&self, method: &str, params: Option<Value>) -> Result<()> {
@@ -391,15 +496,15 @@ impl Transport {
         if let Some(params) = params {
             message.insert("params".into(), params);
         }
-        write_message(&self.inner.writer, Value::Object(message)).await
+        write_message(&self.inner.writer, &Value::Object(message)).await
     }
 
-    pub(crate) fn turn_cursors(&self, thread_id: &str) -> HashMap<String, usize> {
-        self.inner.router.turn_cursors(thread_id)
-    }
-
-    pub(crate) fn subscribe_turn(&self, turn_id: &str, cursor: usize) -> TurnSubscription {
-        self.inner.router.subscribe_turn(turn_id, cursor)
+    pub(crate) fn begin_turn_request(&self, thread_id: &str) -> TurnRequest {
+        TurnRequest {
+            router: Arc::clone(&self.inner.router),
+            thread_id: thread_id.to_owned(),
+            cursors: self.inner.router.begin_turn_request(thread_id),
+        }
     }
 
     pub(crate) fn unsubscribe_turn(&self, turn_id: &str, subscription_id: u64) {
@@ -415,10 +520,13 @@ impl Transport {
     }
 
     pub(crate) async fn next_global_notification(&self) -> Result<Notification> {
-        self.inner
-            .global_rx
-            .lock()
-            .await
+        let mut notifications = self.inner.global_rx.lock().await;
+        if notifications.is_empty() {
+            if let Some(failure) = self.inner.router.failure() {
+                return Err(failure);
+            }
+        }
+        notifications
             .recv()
             .await
             .unwrap_or_else(|| Err(Error::TransportClosed("notification router stopped".into())))
@@ -429,8 +537,9 @@ impl Transport {
             return Ok(());
         }
 
-        if let Some(mut writer) = self.inner.writer.lock().await.take() {
-            let _ = writer.shutdown().await;
+        if let Some(task) = self.inner.writer_task.lock().await.take() {
+            task.abort();
+            let _ = task.await;
         }
         if let Some(mut child) = self.inner.child.lock().await.take() {
             let _ = child.start_kill();
@@ -486,25 +595,51 @@ fn build_command(config: &CodexConfig) -> Result<Command> {
     Ok(command)
 }
 
-async fn write_message(writer: &Arc<AsyncMutex<Option<ChildStdin>>>, message: Value) -> Result<()> {
-    let mut encoded = serde_json::to_vec(&message)?;
-    encoded.push(b'\n');
-    let mut guard = writer.lock().await;
-    let writer = guard
-        .as_mut()
-        .ok_or_else(|| Error::TransportClosed("Codex process is not running".into()))?;
-    writer.write_all(&encoded).await?;
-    writer.flush().await?;
-    Ok(())
+fn queue_message(
+    writer: &mpsc::UnboundedSender<Outgoing>,
+    message: &Value,
+) -> Result<oneshot::Receiver<Result<()>>> {
+    let mut line = serde_json::to_vec(message)?;
+    line.push(b'\n');
+    let (written, receiver) = oneshot::channel();
+    writer
+        .send(Outgoing { line, written })
+        .map_err(|_| Error::TransportClosed("Codex process is not running".into()))?;
+    Ok(receiver)
+}
+
+async fn write_message(writer: &mpsc::UnboundedSender<Outgoing>, message: &Value) -> Result<()> {
+    queue_message(writer, message)?
+        .await
+        .map_err(|_| Error::TransportClosed("Codex process is not running".into()))?
+}
+
+/// Owns stdin, so that a write neither blocks the reader nor stops halfway with its caller.
+async fn writer_loop(
+    mut stdin: ChildStdin,
+    mut outgoing: mpsc::UnboundedReceiver<Outgoing>,
+    router: Arc<Router>,
+) {
+    while let Some(Outgoing { line, written }) = outgoing.recv().await {
+        let result = async {
+            stdin.write_all(&line).await?;
+            stdin.flush().await
+        }
+        .await;
+        if let Err(Err(error)) = written.send(result.map_err(Error::Io)) {
+            router.fail_all(&error.to_string());
+        }
+    }
 }
 
 async fn reader_loop(
     stdout: tokio::process::ChildStdout,
     router: Arc<Router>,
-    writer: Arc<AsyncMutex<Option<ChildStdin>>>,
+    writer: mpsc::WeakUnboundedSender<Outgoing>,
     approval_handler: ApprovalHandler,
     stderr_lines: Arc<Mutex<VecDeque<String>>>,
 ) {
+    let _fail_waiters = FailOnDrop(Arc::clone(&router));
     let mut lines = BufReader::new(stdout).lines();
     loop {
         let line = match lines.next_line().await {
@@ -547,7 +682,10 @@ async fn reader_loop(
                         "error": {"code": -32603, "message": error.to_string()}
                     }),
                 };
-                if let Err(error) = write_message(&writer, response).await {
+                let Some(writer) = writer.upgrade() else {
+                    return;
+                };
+                if let Err(error) = queue_message(&writer, &response) {
                     router.fail_all(&error.to_string());
                     return;
                 }
@@ -568,8 +706,11 @@ async fn stderr_loop(
     stderr: tokio::process::ChildStderr,
     stderr_lines: Arc<Mutex<VecDeque<String>>>,
 ) {
-    let mut lines = BufReader::new(stderr).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    let mut segments = BufReader::new(stderr).split(b'\n');
+    while let Ok(Some(segment)) = segments.next_segment().await {
+        let line = String::from_utf8_lossy(&segment)
+            .trim_end_matches('\r')
+            .to_owned();
         let mut lines = stderr_lines.lock().expect("stderr lock poisoned");
         if lines.len() == 400 {
             lines.pop_front();
@@ -726,12 +867,13 @@ mod tests {
     #[tokio::test]
     async fn notification_router_buffers_and_fans_out_to_independent_subscribers() {
         let (router, mut global) = router();
+        router.begin_turn_request("thread-1");
         let turn = Notification::from_wire(
             "future".into(),
             json!({"threadId":"thread-1","turnId":"turn-1"}),
         );
         router.route_notification(turn.clone());
-        assert_eq!(router.turn_cursors("thread-1")["turn-1"], 1);
+        assert_eq!(router.begin_turn_request("thread-1")["turn-1"], 1);
         let first = router.subscribe_turn("turn-1", 0);
         let first_id = first.id;
         let mut first_events = first.receiver;
@@ -888,6 +1030,269 @@ mod tests {
                 Err(Error::TransportClosed(_))
             ));
             transport.close().await.unwrap();
+        }
+    }
+
+    fn start_mock(startup_mode: &str) -> (tempfile::TempDir, Transport) {
+        let (temp, mut config) = mock_config();
+        config
+            .env
+            .insert("MOCK_CODEX_STARTUP_MODE".into(), startup_mode.into());
+        let transport = Transport::start(&config).unwrap();
+        (temp, transport)
+    }
+
+    async fn without_hanging<F: Future>(operation: F) -> F::Output {
+        tokio::time::timeout(Duration::from_secs(10), operation)
+            .await
+            .expect("the operation hung")
+    }
+
+    fn turn_event(turn_id: &str) -> Notification {
+        Notification::from_wire(
+            "future".into(),
+            json!({"threadId":"thread-1","turnId":turn_id}),
+        )
+    }
+
+    fn turn_completed(turn_id: &str) -> Notification {
+        Notification::from_wire(
+            "turn/completed".into(),
+            json!({
+                "threadId":"thread-1",
+                "turn":{"id":turn_id,"items":[],"status":"completed"}
+            }),
+        )
+    }
+
+    #[tokio::test]
+    async fn every_call_fails_after_the_reader_has_stopped() {
+        let (_temp, transport) = start_mock("");
+        let blocked_write = json!({"text": "x".repeat(4_000_000)});
+        let (garbage, blocked) = without_hanging(async {
+            tokio::join!(
+                transport.request_value("test/garbage", Some(json!({"seconds": 10}))),
+                transport.request_value("model/list", Some(blocked_write)),
+            )
+        })
+        .await;
+        for result in [garbage, blocked] {
+            assert!(matches!(result, Err(Error::TransportClosed(_))));
+        }
+
+        without_hanging(async {
+            assert!(matches!(
+                transport.request_value("model/list", None).await,
+                Err(Error::TransportClosed(message)) if message.contains("invalid JSON-RPC line")
+            ));
+            for _ in 0..2 {
+                assert!(matches!(
+                    transport.next_global_notification().await,
+                    Err(Error::TransportClosed(message))
+                        if message.contains("invalid JSON-RPC line")
+                ));
+            }
+            let request = transport.begin_turn_request("thread-1");
+            assert!(matches!(
+                request.subscribe("turn-1").receiver.recv().await,
+                Some(Err(Error::TransportClosed(_)))
+            ));
+            assert!(matches!(
+                transport.subscribe_login("login-1"),
+                Err(Error::TransportClosed(_))
+            ));
+            transport.close().await.unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_reply_does_not_stop_reading_while_a_large_write_is_blocked() {
+        let (_temp, transport) = start_mock("");
+        let large = json!({"text": "x".repeat(4_000_000)});
+        let (flood, models) = without_hanging(async {
+            tokio::join!(
+                transport.request_value("test/flood", None),
+                transport.request_value("model/list", Some(large)),
+            )
+        })
+        .await;
+        flood.unwrap();
+        models.unwrap();
+        transport.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn dropping_a_request_during_its_write_leaves_the_stream_intact() {
+        let (_temp, transport) = start_mock("");
+        let large = json!({"text": "x".repeat(4_000_000)});
+        let pause = transport.request_value("test/pause", Some(json!({"seconds": 0.5})));
+        let dropped = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::timeout(
+                Duration::from_millis(100),
+                transport.request_value("model/list", Some(large)),
+            )
+            .await
+        };
+        let (pause, dropped) = without_hanging(async { tokio::join!(pause, dropped) }).await;
+        pause.unwrap();
+        assert!(dropped.is_err());
+        without_hanging(transport.request_value("model/list", None))
+            .await
+            .unwrap();
+        transport.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn close_does_not_wait_for_a_blocked_write() {
+        let (_temp, transport) = start_mock("");
+        let large = json!({"text": "x".repeat(4_000_000)});
+        let blocked = async {
+            tokio::join!(
+                transport.request_value("test/pause", Some(json!({"seconds": 12}))),
+                transport.request_value("model/list", Some(large)),
+            )
+        };
+        let close = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            transport.close().await
+        };
+        let ((paused, blocked), closed) =
+            without_hanging(async { tokio::join!(blocked, close) }).await;
+        closed.unwrap();
+        for result in [paused, blocked] {
+            assert!(matches!(result, Err(Error::TransportClosed(_))));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropping_the_client_closes_stdin_for_a_wrapped_process() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = CodexConfig {
+            launch_args_override: Some(vec![
+                "sh".into(),
+                "-c".into(),
+                "(touch started; cat >/dev/null; touch finished); true".into(),
+            ]),
+            cwd: Some(temp.path().into()),
+            ..CodexConfig::default()
+        };
+        let wait_for = |name| {
+            let path = temp.path().join(name);
+            without_hanging(async move {
+                while !path.exists() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+        };
+        let transport = Transport::start(&config).unwrap();
+        wait_for("started").await;
+        drop(transport);
+        wait_for("finished").await;
+    }
+
+    #[tokio::test]
+    async fn a_panicking_approval_handler_fails_the_waiting_calls() {
+        let (_temp, mut config) = mock_config();
+        config.approval_handler = Arc::new(|_, _| panic!("approval handler panicked"));
+        let transport = Transport::start(&config).unwrap();
+        assert!(matches!(
+            without_hanging(transport.request_value("test/flood", None)).await,
+            Err(Error::TransportClosed(_))
+        ));
+        transport.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stderr_that_is_not_utf8_is_still_drained() {
+        let (_temp, transport) = start_mock("binary-stderr");
+        without_hanging(transport.request_value("initialize", None))
+            .await
+            .unwrap();
+        transport.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn events_of_turns_nobody_follows_are_not_kept() {
+        let (router, _global) = router();
+        router.route_notification(turn_event("compaction"));
+        router.route_notification(turn_completed("compaction"));
+        assert!(router.turn_states.lock().unwrap().is_empty());
+
+        let followed = router.subscribe_turn("turn-1", 0);
+        router.route_notification(turn_event("turn-1"));
+        assert!(
+            router.turn_states.lock().unwrap()["turn-1"]
+                .events
+                .is_empty()
+        );
+        router.unsubscribe_turn("turn-1", followed.id);
+        router.route_notification(turn_completed("turn-1"));
+        assert!(router.turn_states.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_joining_handle_gets_a_turn_that_ended_before_it_subscribed() {
+        let (router, _global) = router();
+        let original = router.subscribe_turn("turn-1", 0);
+        let cursors = router.begin_turn_request("thread-1");
+        router.route_notification(turn_completed("turn-1"));
+        router.unsubscribe_turn("turn-1", original.id);
+
+        let cursor = cursors.get("turn-1").copied().unwrap_or(0);
+        let joined = router.subscribe_turn("turn-1", cursor);
+        router.end_turn_request("thread-1");
+        let mut events = joined.receiver;
+        assert_eq!(
+            without_hanging(events.recv()).await.unwrap().unwrap(),
+            turn_completed("turn-1")
+        );
+        router.unsubscribe_turn("turn-1", joined.id);
+        assert!(router.turn_states.lock().unwrap().is_empty());
+        assert!(router.turn_requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_ended_before_the_failure_reaches_its_requester() {
+        let (router, _global) = router();
+        let cursors = router.begin_turn_request("thread-1");
+        router.route_notification(turn_completed("turn-1"));
+        router.fail_all("stopped");
+
+        assert!(cursors.is_empty());
+        let mut events = router.subscribe_turn("turn-1", 0).receiver;
+        router.end_turn_request("thread-1");
+        assert_eq!(
+            events.recv().await.unwrap().unwrap(),
+            turn_completed("turn-1")
+        );
+        assert!(matches!(
+            events.recv().await,
+            Some(Err(Error::TransportClosed(message))) if message == "stopped"
+        ));
+        assert!(router.turn_states.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_login_completed_during_its_subscription_is_not_lost() {
+        let completed = Notification::from_wire(
+            "account/login/completed".into(),
+            json!({"error":null,"loginId":"login-1","success":true}),
+        );
+        for _ in 0..20_000 {
+            let (router, _global) = router();
+            let start = std::sync::Barrier::new(2);
+            let mut events = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    start.wait();
+                    router.route_notification(completed.clone());
+                });
+                start.wait();
+                router.subscribe_login("login-1").unwrap()
+            });
+            assert!(events.try_recv().is_ok(), "the completion was lost");
         }
     }
 }

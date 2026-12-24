@@ -10,6 +10,19 @@ All notable changes to this project are documented here. This project follows
 - Recognize the app server's overload error, so that `retry_on_overload` retries
   it.
 - Keep retry waits within `RetryPolicy::max_delay`, including jitter.
+- Return `Error::TransportClosed` instead of waiting forever when a call starts
+  after the connection has failed or an approval handler has panicked.
+- Keep reading while a write is blocked, so that an approval reply and a large
+  request cannot deadlock.
+- Finish writing a request whose future is dropped, instead of leaving a partial
+  line that corrupts the next request.
+- Close the client without waiting for a blocked write, and close the runtime's
+  stdin when the last handle is dropped without `close`.
+- Keep draining stderr after output that is not valid UTF-8.
+- End a turn stream on every `turn/completed`, including one with a status this
+  version does not know.
+- Release the events of turns that no handle follows, and keep a login or turn
+  completion that arrives while its handle is being created.
 - Leave login links, device codes, environment values, and config override values
   out of `Debug` output and login errors.
 
