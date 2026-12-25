@@ -23,9 +23,17 @@ jobs:
       - name: Install uv
         run: pipx install uv==0.7.2
       - name: Install coverage tooling
+        env:
+          VERSION: "0.8.7"
+          SHA256: 9a75fe29538d3800b3da57f6f6efb64cba5c720a257bf0cb8b51f39d495a9168
+        working-directory: ${{ runner.temp }}
         run: |
           rustup component add llvm-tools-preview --toolchain 1.85.0
-          cargo install cargo-llvm-cov --version 0.8.7 --locked
+          archive=cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v$VERSION/$archive" -o "$archive"
+          echo "$SHA256  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$HOME/.cargo/bin" cargo-llvm-cov
       - name: Format
         run: cargo +1.85.0 fmt --all -- --check
       - name: Clippy
