@@ -76,9 +76,12 @@ jobs:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: env.OPENAI_API_KEY != ''
       - name: Install toolchain
+        if: env.OPENAI_API_KEY != ''
         run: rustup toolchain install 1.85.0 --profile minimal
       - name: Install pinned Codex CLI
+        if: env.OPENAI_API_KEY != ''
         run: npm install --global @openai/codex@0.153.4
       - name: Run authenticated model turn
         if: env.OPENAI_API_KEY != ''
