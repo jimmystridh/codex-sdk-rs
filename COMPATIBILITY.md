@@ -3,8 +3,8 @@
 ## Baseline
 
 The compatibility baseline is the Python SDK under `sdk/python` at
-`openai/codex@1396b2e0e72648cb63530dd2e968ee8dd8508da3`. That source pins Codex
-CLI `0.153.4`.
+`openai/codex@cc8ab2ea5654c15673ca3095fee461c88429a0c3`, the source of the
+`rust-v0.180.0` release. That source still pins Codex CLI `0.153.4`.
 
 The machine-readable snapshot in `upstream/python-sdk-contract.json` captures:
 
@@ -69,7 +69,7 @@ underscore modules. Python's private goal-operation coalescing and its
 `CodexClient`/`AsyncCodexClient` implementation classes are not exposed as Rust
 API. The public SDK at the pinned revision has no goal method.
 
-Python's private generated bundle contains 1,154 protocol model classes. Rust
+Python's private generated bundle contains 1,219 protocol model classes. Rust
 models every curated public type and all fields needed by the documented
 workflow. Less common thread items and notification payloads use lossless JSON
 fallbacks, which prevents weekly schema additions from becoming immediate

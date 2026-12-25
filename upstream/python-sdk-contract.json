@@ -1,12 +1,12 @@
 {
   "file_group_sha256": {
     "package_and_docs": "e88b50042855452104f1000d012da24b7e10f76a200c80eb1b200fbdf07b5068",
-    "source": "0e540de0c449aaca14c04414119787f712a8b616e25a514b6ea28906b59b253e",
-    "tests": "8cb5edd04ee3434fb918e76cf9eac8c9dfd59aefb40b3dc3f620a721c392a5ba"
+    "source": "00a41a2c0072ae958d2f58a413545cdd1d7b4c644b43871cc7cca0a832f00453",
+    "tests": "544005f9cba21ff16df6d4e61a15fc9a03fa85aea4429f70271fb8ed3bdc4daa"
   },
   "generated_protocol": {
-    "class_count": 1154,
-    "sha256": "6693977bb6e65d2a41bad2f116200f6defc981398c59204a15abcb6a2297547b"
+    "class_count": 1219,
+    "sha256": "fcd295b513f1ce9a06f2a2062c419c084a17f79b18e62b2843d909a49d11bd55"
   },
   "notification_models": {
     "account/gatewayOAuth/changed": "GatewayOAuthChangedNotification",
@@ -511,7 +511,7 @@
   "schema_version": 1,
   "upstream": {
     "repository": "https://github.com/openai/codex.git",
-    "revision": "1396b2e0e72648cb63530dd2e968ee8dd8508da3",
+    "revision": "cc8ab2ea5654c15673ca3095fee461c88429a0c3",
     "runtime_version": "0.153.4",
     "sdk_path": "sdk/python"
   }

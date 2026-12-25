@@ -5,6 +5,24 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+### Added
+
+- `AgentMessageThreadItem::file_environment`,
+  `FunctionCallOutputThreadItem::is_steer` and `kind`, and
+  `Turn::client_turn_id`, which newer Codex runtimes send.
+- `FunctionCallOutputKind`.
+- `PlanType::HcConsumption`, `PlanType::Law`, and `PlanType::Finserv`.
+
+### Changed
+
+- **Breaking:** code that builds the structs above field by field must set the
+  new fields, and a `match` on every `PlanType` must handle the new plans.
+- **Breaking:** the new fields and plans are no longer reported in `extra` and
+  `PlanType::Unknown`.
+- Updated the Python SDK compatibility baseline to Codex 0.180.0,
+  `openai/codex@cc8ab2ea5654c15673ca3095fee461c88429a0c3`. The recommended CLI is
+  still 0.153.4.
+
 ## [0.1.2] - 2026-12-25
 
 ### Fixed

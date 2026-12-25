@@ -154,6 +154,9 @@ forward_compatible_string_enum! {
         SelfServeBusinessUsageBased = "self_serve_business_usage_based",
         Business = "business",
         Ent26 = "ent26",
+        HcConsumption = "hc_consumption",
+        Law = "law",
+        Finserv = "finserv",
         EnterpriseCbpAutomation = "enterprise_cbp_automation",
         EnterpriseCbpUsageBased = "enterprise_cbp_usage_based",
         Enterprise = "enterprise",
@@ -171,6 +174,15 @@ forward_compatible_string_enum! {
         User = "user",
         Subagent = "subagent",
         MemoryConsolidation = "memory_consolidation"
+    }
+}
+
+forward_compatible_string_enum! {
+    /// Classification that the sender of a function call output gave it.
+    pub enum FunctionCallOutputKind {
+        ToolResult = "toolResult",
+        Delegation = "delegation",
+        Automation = "automation"
     }
 }
 
@@ -603,6 +615,8 @@ pub struct ThreadTokenUsage {
 pub struct AgentMessageThreadItem {
     pub completed_at_ms: Option<i64>,
     pub delivery: Option<Value>,
+    /// Working directory and workspace roots for the relative links in `text`.
+    pub file_environment: Option<Value>,
     pub id: String,
     pub text: String,
     pub phase: Option<MessagePhase>,
@@ -620,6 +634,9 @@ pub struct AgentMessageThreadItem {
 pub struct FunctionCallOutputThreadItem {
     pub completed_at_ms: Option<i64>,
     pub id: String,
+    /// Whether the output was delivered to a turn that was already running.
+    pub is_steer: Option<bool>,
+    pub kind: Option<FunctionCallOutputKind>,
     pub name: String,
     pub namespace: Option<String>,
     pub output: ExternalMessageContent,
@@ -741,6 +758,8 @@ impl<'de> Deserialize<'de> for ThreadItem {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Turn {
+    /// Identifier that the caller supplied when starting the turn.
+    pub client_turn_id: Option<String>,
     pub completed_at: Option<i64>,
     pub duration_ms: Option<i64>,
     pub error: Option<TurnError>,
@@ -1323,6 +1342,7 @@ mod tests {
 
     fn turn(status: TurnStatus, error: Option<TurnError>) -> Turn {
         Turn {
+            client_turn_id: None,
             completed_at: Some(2),
             duration_ms: Some(1_000),
             error,
@@ -1511,6 +1531,104 @@ mod tests {
         .unwrap();
         assert_eq!(malformed.kind(), Some("agentMessage"));
         assert_eq!(malformed.id(), None);
+    }
+
+    #[test]
+    fn thread_items_and_turns_expose_the_fields_of_codex_0_180() {
+        let message = json!({
+            "completedAtMs": null,
+            "delivery": null,
+            "fileEnvironment": {
+                "cwd": "/work/app",
+                "environmentId": "env-1",
+                "workspaceRoots": ["/work"]
+            },
+            "id": "item-1",
+            "memoryCitation": null,
+            "moderation": null,
+            "phase": null,
+            "questions": null,
+            "startedAtMs": null,
+            "text": "See src/main.rs",
+            "type": "agentMessage"
+        });
+        let item: ThreadItem = serde_json::from_value(message.clone()).unwrap();
+        let agent_message = item.as_agent_message().unwrap();
+        assert_eq!(
+            agent_message.file_environment.as_ref().unwrap()["cwd"],
+            "/work/app"
+        );
+        assert_eq!(agent_message.extra, Map::new());
+        assert_eq!(serde_json::to_value(&item).unwrap(), message);
+
+        let output = json!({
+            "completedAtMs": null,
+            "id": "external-1",
+            "isSteer": true,
+            "kind": "delegation",
+            "name": "notifications",
+            "namespace": null,
+            "output": "update",
+            "startedAtMs": null,
+            "type": "functionCallOutput"
+        });
+        let item: ThreadItem = serde_json::from_value(output.clone()).unwrap();
+        let ThreadItem::FunctionCallOutput(external) = &item else {
+            panic!("expected a function call output, got {item:?}");
+        };
+        assert_eq!(external.is_steer, Some(true));
+        assert_eq!(external.kind, Some(FunctionCallOutputKind::Delegation));
+        assert_eq!(external.extra, Map::new());
+        assert_eq!(serde_json::to_value(&item).unwrap(), output);
+
+        let mut started = turn_value("inProgress");
+        started["clientTurnId"] = json!("caller-1");
+        let started: Turn = serde_json::from_value(started).unwrap();
+        assert_eq!(started.client_turn_id.as_deref(), Some("caller-1"));
+        assert_eq!(started.extra, Map::new());
+    }
+
+    #[test]
+    fn thread_items_and_turns_from_older_runtimes_lack_the_new_fields() {
+        let item: ThreadItem =
+            serde_json::from_value(json!({"id": "i", "text": "x", "type": "agentMessage"}))
+                .unwrap();
+        assert_eq!(item.as_agent_message().unwrap().file_environment, None);
+
+        let output: FunctionCallOutputThreadItem =
+            serde_json::from_value(json!({"id": "e", "name": "n", "output": "o"})).unwrap();
+        assert_eq!((output.is_steer, output.kind), (None, None));
+
+        let turn: Turn = serde_json::from_value(turn_value("completed")).unwrap();
+        assert_eq!(turn.client_turn_id, None);
+    }
+
+    #[test]
+    fn plan_types_and_output_kinds_match_python() {
+        for (value, plan) in [
+            ("hc_consumption", PlanType::HcConsumption),
+            ("law", PlanType::Law),
+            ("finserv", PlanType::Finserv),
+            ("future_plan", PlanType::Unknown("future_plan".into())),
+        ] {
+            assert_eq!(
+                serde_json::from_value::<PlanType>(json!(value)).unwrap(),
+                plan
+            );
+            assert_eq!(serde_json::to_value(plan).unwrap(), value);
+        }
+        for (value, kind) in [
+            ("toolResult", FunctionCallOutputKind::ToolResult),
+            ("delegation", FunctionCallOutputKind::Delegation),
+            ("automation", FunctionCallOutputKind::Automation),
+            ("future", FunctionCallOutputKind::Unknown("future".into())),
+        ] {
+            assert_eq!(
+                serde_json::from_value::<FunctionCallOutputKind>(json!(value)).unwrap(),
+                kind
+            );
+            assert_eq!(serde_json::to_value(kind).unwrap(), value);
+        }
     }
 
     #[test]

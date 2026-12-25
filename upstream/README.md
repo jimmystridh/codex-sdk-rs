@@ -9,7 +9,7 @@ Verify the pinned source:
 ```bash
 uv run --no-project python scripts/sync_upstream.py \
   --check \
-  --ref 1396b2e0e72648cb63530dd2e968ee8dd8508da3
+  --ref cc8ab2ea5654c15673ca3095fee461c88429a0c3
 ```
 
 Check the current upstream `main` branch for weekly drift:

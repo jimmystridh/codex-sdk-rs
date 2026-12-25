@@ -10,8 +10,8 @@ It starts `codex app-server` over stdio, speaks its typed JSON-RPC protocol,
 routes concurrent turn streams by ID, and provides a blocking facade for direct
 migration from Python.
 
-This port currently tracks upstream commit
-[`1396b2e`](https://github.com/openai/codex/commit/1396b2e0e72648cb63530dd2e968ee8dd8508da3).
+This port currently tracks Codex 0.180.0, upstream commit
+[`cc8ab2e`](https://github.com/openai/codex/commit/cc8ab2ea5654c15673ca3095fee461c88429a0c3).
 It is not an official OpenAI Rust package.
 
 ## Installation
@@ -186,7 +186,7 @@ cargo llvm-cov --all-features --workspace --summary-only --fail-under-lines 98
 cargo doc --no-deps --all-features
 uv run --no-project python scripts/sync_upstream.py \
   --check \
-  --ref 1396b2e0e72648cb63530dd2e968ee8dd8508da3
+  --ref cc8ab2ea5654c15673ca3095fee461c88429a0c3
 ```
 
 The instrumented suite covers more than 98% of executable source lines and
