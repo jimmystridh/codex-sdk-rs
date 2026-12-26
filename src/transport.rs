@@ -37,6 +37,7 @@ struct TurnState {
 struct Router {
     responses: Mutex<HashMap<String, oneshot::Sender<Result<Value>>>>,
     turn_states: Mutex<HashMap<String, TurnState>>,
+    turn_started: tokio::sync::Notify,
     /// Turn requests in flight per thread. Locked after `turn_states`.
     turn_requests: Mutex<HashMap<String, usize>>,
     next_turn_subscription: AtomicU64,
@@ -52,6 +53,7 @@ impl Router {
         Self {
             responses: Mutex::new(HashMap::new()),
             turn_states: Mutex::new(HashMap::new()),
+            turn_started: tokio::sync::Notify::new(),
             turn_requests: Mutex::new(HashMap::new()),
             next_turn_subscription: AtomicU64::new(1),
             login_routes: Mutex::new(HashMap::new()),
@@ -260,6 +262,8 @@ impl Router {
                 .retain(|_, sender| sender.send(Ok(notification.clone())).is_ok());
             if !self.keep_turn(state) {
                 states.remove(&turn_id);
+            } else if notification.method == "turn/started" {
+                self.turn_started.notify_waiters();
             }
             return;
         }
@@ -271,6 +275,7 @@ impl Router {
         if self.failure.set(reason.into()).is_err() {
             return;
         }
+        self.turn_started.notify_waiters();
         let responses = std::mem::take(
             &mut *self
                 .responses
@@ -328,6 +333,39 @@ pub(crate) struct TurnRequest {
 }
 
 impl TurnRequest {
+    /// Compaction acknowledges the request without returning the turn ID.
+    /// Search buffered events first, including starts preceding the reply.
+    pub(crate) async fn started_turn(&self) -> Result<String> {
+        loop {
+            let notified = self.router.turn_started.notified();
+            let found = self
+                .router
+                .turn_states
+                .lock()
+                .expect("turn router lock poisoned")
+                .iter()
+                .find_map(|(id, state)| {
+                    let cursor = self.cursors.get(id).copied().unwrap_or_default();
+                    state
+                        .events
+                        .iter()
+                        .skip(cursor)
+                        .any(|event| {
+                            event.method == "turn/started"
+                                && event.thread_id() == Some(&self.thread_id)
+                        })
+                        .then(|| id.clone())
+                });
+            if let Some(id) = found {
+                return Ok(id);
+            }
+            if let Some(error) = self.router.failure() {
+                return Err(error);
+            }
+            notified.await;
+        }
+    }
+
     pub(crate) fn subscribe(self, turn_id: &str) -> TurnSubscription {
         let cursor = self.cursors.get(turn_id).copied().unwrap_or(0);
         self.router.subscribe_turn(turn_id, cursor)
@@ -906,6 +944,34 @@ mod tests {
     fn router() -> (Router, NotificationReceiver) {
         let (global_tx, global_rx) = mpsc::unbounded_channel();
         (Router::new(global_tx), global_rx)
+    }
+
+    #[tokio::test]
+    async fn compaction_waits_for_a_new_start_or_transport_failure() {
+        let (router, _global) = router();
+        let router = Arc::new(router);
+        let begin = || TurnRequest {
+            router: router.clone(),
+            thread_id: "one".into(),
+            cursors: router.begin_turn_request("one"),
+        };
+        let request = begin();
+        let route = async {
+            tokio::task::yield_now().await;
+            router.route_notification(Notification::from_wire(
+                "turn/started".into(),
+                json!({"threadId":"one","turn":{"id":"a","items":[],"status":"inProgress"}}),
+            ));
+        };
+        let (start, ()) = tokio::join!(request.started_turn(), route);
+        assert_eq!(start.unwrap(), "a");
+        let later = begin();
+        let fail = async {
+            tokio::task::yield_now().await;
+            router.fail_all("disconnected");
+        };
+        let (start, ()) = tokio::join!(later.started_turn(), fail);
+        assert!(matches!(start, Err(Error::TransportClosed(_))));
     }
 
     #[tokio::test]

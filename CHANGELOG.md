@@ -7,6 +7,7 @@ All notable changes to this project are documented here. This project follows
 
 ### Added
 
+- Track compaction on idle threads with `compact_turn()` on both clients.
 - Read account usage windows with `rate_limits()` and supply text history
   with `thread.inject_history()` on the async and blocking clients.
 

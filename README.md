@@ -176,6 +176,12 @@ the receiving account is allowed to see. If the server replies with JSON-RPC
 error `-32601`, the method is unavailable. A dropped connection can leave
 delivery uncertain. Verify it before retrying.
 
+On an idle thread, `thread.compact_turn()` starts compaction and returns a
+turn handle for streaming, interruption or waiting with `run()`. The server
+omits the turn ID from its acknowledgement, so avoid concurrent starts on
+the same thread. This extension waits up to 30 seconds for `turn/started`.
+The original `compact()` still returns after the acknowledgement.
+
 ## Interactive approvals (Rust extension)
 
 The default follows the pinned Python SDK. New threads use Codex auto review.

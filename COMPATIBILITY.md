@@ -43,6 +43,12 @@ handles expose `thread/inject_items` as `inject_history()` for text user and
 assistant messages. Both require support in the installed app server and
 are outside the pinned Python contract. Neither method starts a turn.
 
+On an idle thread, `thread.compact_turn()` starts compaction and returns a
+turn handle for streaming, interruption or waiting with `run()`. The server
+omits the turn ID from its acknowledgement, so avoid concurrent starts on
+the same thread. This extension waits up to 30 seconds for `turn/started`.
+The original `compact()` still returns after the acknowledgement.
+
 ## Interactive approvals (Rust extension)
 
 The pinned Python [public approval modes](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/sdk/python/src/openai_codex/_approval_mode.py)

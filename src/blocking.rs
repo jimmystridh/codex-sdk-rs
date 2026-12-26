@@ -258,12 +258,16 @@ impl Thread {
 
     pub fn turn(&self, input: impl Into<RunInput>) -> Result<TurnHandle> {
         let handle = self.core.block_on(self.inner.turn(input))?;
-        Ok(TurnHandle {
+        Ok(self.turn_handle(handle))
+    }
+
+    fn turn_handle(&self, handle: AsyncTurnHandle) -> TurnHandle {
+        TurnHandle {
             core: Arc::clone(&self.core),
             thread_id: handle.thread_id.clone(),
             id: handle.id.clone(),
             handle,
-        })
+        }
     }
 
     pub fn turn_with(
@@ -296,6 +300,12 @@ impl Thread {
     /// Insert prior messages without starting a turn. See [`AsyncThread::inject_history`].
     pub fn inject_history(&self, messages: &[crate::HistoryMessage]) -> Result<()> {
         self.core.block_on(self.inner.inject_history(messages))
+    }
+
+    /// Start compaction on an idle thread. See [`AsyncThread::compact_turn`].
+    pub fn compact_turn(&self) -> Result<TurnHandle> {
+        let handle = self.core.block_on(self.inner.compact_turn())?;
+        Ok(self.turn_handle(handle))
     }
 
     pub fn compact(&self) -> Result<ThreadCompactStartResponse> {

@@ -148,6 +148,20 @@ fn assert_async_wire_contract(messages: &[Value]) {
 }
 
 #[tokio::test]
+async fn compaction_follows_the_right_turn_even_when_it_ends_before_the_reply() {
+    let runtime = MockRuntime::new();
+    let codex = AsyncCodex::connect(runtime.config.clone()).await.unwrap();
+    let thread = codex.thread_start().await.unwrap();
+    let compact = bounded(thread.compact_turn()).await.unwrap();
+    assert_eq!(compact.id, format!("compact-{}", thread.id));
+    assert_eq!(
+        bounded(compact.run()).await.unwrap().status,
+        TurnStatus::Completed
+    );
+    codex.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn async_lifecycle_options_and_result_collection_match_python_sdk() {
     let runtime = MockRuntime::new();
     let codex = AsyncCodex::connect(runtime.config.clone()).await.unwrap();
@@ -340,6 +354,9 @@ fn blocking_facade_covers_lifecycle_options_and_handle_accessors() {
     assert_eq!(thread.read_with_turns(true).unwrap().thread.turns.len(), 1);
     thread.set_name("blocking").unwrap();
     thread.compact().unwrap();
+    let compact = thread.compact_turn().unwrap();
+    assert_eq!(compact.id(), format!("compact-{}", thread.id()));
+    assert_eq!(compact.run().unwrap().status, TurnStatus::Completed);
     let limits = codex.rate_limits().unwrap();
     assert_eq!(limits.rate_limits.primary.unwrap().resets_at, Some(123_456));
     thread

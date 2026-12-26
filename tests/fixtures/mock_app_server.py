@@ -375,6 +375,15 @@ for raw_line in sys.stdin:
         thread_names[params["threadId"]] = params["name"]
         send({"id": request_id, "result": {}})
     elif method == "thread/compact/start":
+        for thread in ("another-thread", params["threadId"]):
+            for event, status in (("started", "inProgress"), ("completed", "completed")):
+                send({
+                    "method": "turn/" + event,
+                    "params": {
+                        "threadId": thread,
+                        "turn": turn_record("compact-" + thread, status),
+                    },
+                })
         send({"id": request_id, "result": {}})
     elif method == "model/list":
         if os.environ.get("MOCK_CODEX_MODEL_ERROR"):

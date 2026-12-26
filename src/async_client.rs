@@ -470,14 +470,18 @@ impl AsyncThread {
         let response: TurnStartResponse = transport
             .request("turn/start", Some(Value::Object(params)))
             .await?;
-        let subscription = turn_request.subscribe(&response.turn.id);
-        Ok(AsyncTurnHandle {
+        Ok(self.turn_handle(turn_request, response.turn.id))
+    }
+
+    fn turn_handle(&self, request: crate::transport::TurnRequest, id: String) -> AsyncTurnHandle {
+        let subscription = request.subscribe(&id);
+        AsyncTurnHandle {
             codex: self.codex.clone(),
             thread_id: self.id.clone(),
-            id: response.turn.id,
+            id,
             subscription_id: subscription.id,
             receiver: Mutex::new(Some(subscription.receiver)),
-        })
+        }
     }
 
     pub async fn read(&self) -> Result<ThreadReadResponse> {
@@ -526,6 +530,21 @@ impl AsyncThread {
             )
             .await?;
         Ok(())
+    }
+
+    /// Start compaction and follow its turn. Use an idle thread and avoid
+    /// simultaneous starts on it, since the server omits the ID from its reply.
+    pub async fn compact_turn(&self) -> Result<AsyncTurnHandle> {
+        let transport = self.codex.transport().await?;
+        let request = transport.begin_turn_request(&self.id);
+        self.compact().await?;
+        let id = tokio::time::timeout(Duration::from_secs(30), request.started_turn())
+            .await
+            .map_err(|_| Error::InvalidResponse {
+                method: "thread/compact/start",
+                message: "no turn/started received within 30 seconds".into(),
+            })??;
+        Ok(self.turn_handle(request, id))
     }
 
     pub async fn compact(&self) -> Result<ThreadCompactStartResponse> {
