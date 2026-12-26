@@ -7,12 +7,13 @@ use std::time::Duration;
 #[cfg(feature = "blocking")]
 use codex_sdk_rs::{Account, Codex, NotificationPayload};
 use codex_sdk_rs::{
-    ApprovalMode, AsyncCodex, CodexConfig, Error, ExternalMessage, InputItem, Personality,
-    ReasoningEffort, Sandbox, ThreadForkOptions, ThreadListOptions, ThreadResumeOptions,
-    ThreadSource, ThreadStartOptions, TurnOptions, TurnStatus,
+    ApprovalDecision, ApprovalMode, ApprovalRequest, ApprovalResponse, ApprovalsReviewer,
+    AskForApproval, AskForApprovalValue, AsyncCodex, CodexConfig, Error, ExternalMessage,
+    InputItem, Personality, ReasoningEffort, Sandbox, ThreadForkOptions, ThreadListOptions,
+    ThreadResumeOptions, ThreadSource, ThreadStartOptions, TurnOptions, TurnStatus,
 };
 use pretty_assertions::assert_eq;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 struct MockRuntime {
@@ -448,7 +449,7 @@ async fn failures_and_server_approval_requests_are_handled() {
     let approval = runtime
         .messages()
         .into_iter()
-        .find(|message| message["id"] == "approval-1" && message.get("method").is_none())
+        .find(|message| message["id"] == "approval-2" && message.get("method").is_none())
         .unwrap();
     assert_eq!(approval["result"]["decision"], "accept");
 }
@@ -670,5 +671,385 @@ async fn a_turn_completed_with_an_unknown_status_ends_the_stream() {
         .await
         .expect("the turn never ended");
     assert!(matches!(result, Err(Error::MissingTurnCompletion)));
+    codex.close().await.unwrap();
+}
+
+fn supervised_options() -> ThreadStartOptions {
+    ThreadStartOptions {
+        approval_mode: ApprovalMode::User,
+        ..Default::default()
+    }
+}
+
+fn untrusted_user_review() -> ApprovalMode {
+    ApprovalMode::Custom {
+        policy: AskForApproval::Preset(AskForApprovalValue::Untrusted),
+        reviewer: ApprovalsReviewer::User,
+    }
+}
+
+#[tokio::test]
+async fn explicit_user_review_never_falls_back_to_auto_accept() {
+    let runtime = MockRuntime::new();
+    let codex = AsyncCodex::new(runtime.config.clone());
+    for approval_mode in [ApprovalMode::User, untrusted_user_review()] {
+        let options = ThreadStartOptions {
+            approval_mode,
+            ..Default::default()
+        };
+        assert!(matches!(
+            codex.thread_start_with(&options).await,
+            Err(Error::InvalidConfiguration(message)) if message.contains("with_async_approval_handler")
+        ));
+    }
+    assert!(runtime.messages().is_empty());
+}
+
+#[tokio::test]
+async fn explicit_policies_reach_start_resume_fork_and_turn() {
+    let runtime = MockRuntime::new();
+    let config = runtime
+        .config
+        .clone()
+        .with_async_approval_handler(|_| async { Ok(ApprovalResponse::Decline) });
+    let codex = AsyncCodex::connect(config).await.unwrap();
+    let thread = codex
+        .thread_start_with(&supervised_options())
+        .await
+        .unwrap();
+    codex
+        .thread_resume_with(
+            &thread.id,
+            &ThreadResumeOptions {
+                approval_mode: Some(untrusted_user_review()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let granular = json!({"granular": {
+        "sandbox_approval": true, "rules": true, "skill_approval": false,
+        "request_permissions": true, "mcp_elicitations": true
+    }});
+    let fork = codex
+        .thread_fork_with(
+            &thread.id,
+            &ThreadForkOptions {
+                approval_mode: Some(ApprovalMode::Custom {
+                    policy: AskForApproval::Granular(granular.clone()),
+                    reviewer: ApprovalsReviewer::User,
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    fork.run_with(
+        "hello",
+        &TurnOptions {
+            approval_mode: Some(ApprovalMode::User),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    codex.close().await.unwrap();
+    let messages = runtime.messages();
+    for (method, policy) in [
+        ("thread/start", json!("on-request")),
+        ("thread/resume", json!("untrusted")),
+        ("thread/fork", granular),
+        ("turn/start", json!("on-request")),
+    ] {
+        let message = messages.iter().find(|msg| msg["method"] == method).unwrap();
+        assert_eq!(message["params"]["approvalPolicy"], policy);
+        assert_eq!(message["params"]["approvalsReviewer"], "user");
+    }
+}
+
+type Prompt = (
+    ApprovalRequest,
+    tokio::sync::oneshot::Sender<ApprovalResponse>,
+);
+
+async fn interactive_client(
+    runtime: &MockRuntime,
+) -> (AsyncCodex, tokio::sync::mpsc::UnboundedReceiver<Prompt>) {
+    let (ui, prompts) = tokio::sync::mpsc::unbounded_channel();
+    let mut config = runtime.config.clone();
+    config.approval_handler = Arc::new(|_, _| panic!("the sync handler must not run"));
+    let config = config.with_async_approval_handler(move |request| {
+        let ui = ui.clone();
+        async move {
+            let (send, receive) = tokio::sync::oneshot::channel();
+            ui.send((request, send)).unwrap();
+            Ok(receive.await.unwrap_or(ApprovalResponse::Decline))
+        }
+    });
+    (AsyncCodex::connect(config).await.unwrap(), prompts)
+}
+
+async fn bounded<F: Future>(future: F) -> F::Output {
+    tokio::time::timeout(Duration::from_secs(10), future)
+        .await
+        .expect("waiting for an approval must not block other messages")
+}
+
+#[tokio::test]
+async fn concurrent_prompts_can_be_answered_out_of_order_while_other_turns_stream() {
+    let runtime = MockRuntime::new();
+    let (codex, mut prompts) = interactive_client(&runtime).await;
+    let thread = codex
+        .thread_start_with(&supervised_options())
+        .await
+        .unwrap();
+    let other = codex
+        .thread_start_with(&supervised_options())
+        .await
+        .unwrap();
+    let first = thread.turn("approval").await.unwrap();
+    let (request, first_reply) = bounded(prompts.recv()).await.unwrap();
+    let ApprovalRequest::Command(command) = request else {
+        panic!()
+    };
+    assert_eq!(command.command.as_deref(), Some("true"));
+    assert_eq!(command.turn_id, first.id);
+    assert_eq!(command.thread_id, thread.id);
+
+    let second = bounded(other.turn(format!(
+        "request:{}",
+        json!({
+            "method": "item/fileChange/requestApproval",
+            "params": {"itemId":"edit", "grantRoot":"/work", "futureField":42}
+        })
+    )))
+    .await
+    .unwrap();
+    let (request, second_reply) = bounded(prompts.recv()).await.unwrap();
+    let ApprovalRequest::FileChange(change) = request else {
+        panic!()
+    };
+    assert_eq!(change.grant_root.as_deref(), Some("/work"));
+    assert_eq!(change.extra["futureField"], 42);
+    second_reply
+        .send(ApprovalResponse::Decision(
+            ApprovalDecision::AcceptForSession,
+        ))
+        .unwrap();
+    assert_eq!(
+        bounded(second.run()).await.unwrap().status,
+        TurnStatus::Completed
+    );
+    assert_eq!(
+        bounded(other.run("unrelated"))
+            .await
+            .unwrap()
+            .final_response
+            .as_deref(),
+        Some("reply:unrelated")
+    );
+    first_reply.send(ApprovalResponse::Decline).unwrap();
+    bounded(first.run()).await.unwrap();
+    codex.close().await.unwrap();
+    let replies: Vec<_> = runtime
+        .messages()
+        .into_iter()
+        .filter(|message| message.get("result").is_some())
+        .collect();
+    assert_eq!(
+        replies,
+        vec![
+            json!({"id":2,"result":{"decision":"acceptForSession"}}),
+            json!({"id":"approval-1","result":{"decision":"decline"}})
+        ]
+    );
+}
+
+#[tokio::test]
+async fn interrupt_and_close_drop_outstanding_prompts_without_late_replies() {
+    let runtime = MockRuntime::new();
+    let (codex, mut prompts) = interactive_client(&runtime).await;
+    let thread = codex
+        .thread_start_with(&supervised_options())
+        .await
+        .unwrap();
+    let turn = thread.turn("approval").await.unwrap();
+    let (_, mut reply) = bounded(prompts.recv()).await.unwrap();
+    bounded(turn.interrupt()).await.unwrap();
+    bounded(reply.closed()).await;
+    assert_eq!(
+        bounded(turn.run()).await.unwrap().status,
+        TurnStatus::Interrupted
+    );
+    assert_eq!(codex.next_notification().await.unwrap().method, "warning");
+    assert_eq!(
+        bounded(codex.next_notification()).await.unwrap().method,
+        "serverRequest/resolved"
+    );
+
+    let _outstanding = thread.turn("approval").await.unwrap();
+    let (_, mut reply) = bounded(prompts.recv()).await.unwrap();
+    bounded(codex.close()).await.unwrap();
+    bounded(reply.closed()).await;
+    assert!(
+        runtime
+            .messages()
+            .iter()
+            .all(|message| message.get("method").is_some())
+    );
+}
+
+#[cfg(feature = "blocking")]
+#[test]
+fn blocking_client_uses_the_same_async_approval_handler() {
+    let runtime = MockRuntime::new();
+    let config = runtime
+        .config
+        .clone()
+        .with_async_approval_handler(|_| async {
+            Ok(ApprovalResponse::Decision(ApprovalDecision::Cancel))
+        });
+    let codex = Codex::new(config).unwrap();
+    let thread = codex.thread_start_with(&supervised_options()).unwrap();
+    thread.run("approval").unwrap();
+    codex.close().unwrap();
+    assert!(
+        runtime
+            .messages()
+            .contains(&json!({"id":"approval-1","result":{"decision":"cancel"}}))
+    );
+}
+
+#[tokio::test]
+async fn typed_requests_preserve_wire_fields_and_encode_method_specific_results() {
+    use codex_sdk_rs::{ElicitationAction, PermissionGrantScope, PermissionProfile};
+
+    let runtime = MockRuntime::new();
+    let config = runtime
+        .config
+        .clone()
+        .with_async_approval_handler(|request| async {
+            Ok(match request {
+                ApprovalRequest::Permissions(request) => {
+                    let paths = request.permissions.file_system.unwrap();
+                    assert_eq!(paths["read"], json!(["/work"]));
+                    ApprovalResponse::Permissions {
+                        permissions: PermissionProfile {
+                            network: request.permissions.network,
+                            ..Default::default()
+                        },
+                        scope: PermissionGrantScope::Session,
+                    }
+                }
+                ApprovalRequest::UserInput(request) => {
+                    assert_eq!(request.is_blocking, Some(true));
+                    let question = &request.questions[0];
+                    let choice = &question.options.as_ref().unwrap()[0];
+                    ApprovalResponse::UserInput(
+                        [(question.id.clone(), vec![choice.label.clone()])].into(),
+                    )
+                }
+                ApprovalRequest::Elicitation(request) => {
+                    assert_eq!(request.turn_id, None);
+                    assert_eq!(request.server_name, "test");
+                    assert_eq!(request.requested_schema.unwrap()["type"], "object");
+                    ApprovalResponse::Elicitation {
+                        action: ElicitationAction::Accept,
+                        content: Some(json!({"name":"Ada"})),
+                        meta: request.meta,
+                    }
+                }
+                ApprovalRequest::Other { method, params } if method == "future/request" => {
+                    ApprovalResponse::Raw(json!({"echo":params["data"]}))
+                }
+                _ => ApprovalResponse::Decline,
+            })
+        });
+    let codex = AsyncCodex::connect(config).await.unwrap();
+    let thread = codex
+        .thread_start_with(&supervised_options())
+        .await
+        .unwrap();
+    let cases = [
+        (
+            "item/permissions/requestApproval",
+            json!({
+                "itemId":"p", "cwd":"/work", "permissions":{
+                    "network":{"enabled":true}, "fileSystem":{"read":["/work"],"write":null}
+                }
+            }),
+            json!({"permissions":{"network":{"enabled":true}},"scope":"session"}),
+        ),
+        (
+            "item/tool/requestUserInput",
+            json!({
+                "itemId":"q", "isBlocking":true, "questions":[{"id":"lang","header":"Language",
+                    "question":"Which?", "isSecret":false, "isOther":true,
+                    "options":[{"label":"Rust","description":"Rust SDK"}]}]
+            }),
+            json!({"answers":{"lang":{"answers":["Rust"]}}}),
+        ),
+        (
+            "mcpServer/elicitation/request",
+            json!({
+                "turnId":null, "serverName":"test", "mode":"form", "message":"Name?",
+                "requestedSchema":{"type":"object"}, "_meta":{"future":true}
+            }),
+            json!({"action":"accept","content":{"name":"Ada"},"_meta":{"future":true}}),
+        ),
+        ("future/request", json!({"data":42}), json!({"echo":42})),
+    ];
+    for (method, params, expected) in cases {
+        let prompt = json!({"method":method, "params":params, "id":method});
+        bounded(thread.run(format!("request:{prompt}")))
+            .await
+            .unwrap();
+        assert!(
+            runtime
+                .messages()
+                .contains(&json!({"id":method,"result":expected}))
+        );
+    }
+    codex.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn async_handler_failures_are_scoped_to_the_request() {
+    let runtime = MockRuntime::new();
+    let config = runtime
+        .config
+        .clone()
+        .with_async_approval_handler(|request| async {
+            match request {
+                ApprovalRequest::Other { method, .. } if method == "test/panic" => panic!("test"),
+                ApprovalRequest::Other { method, .. } if method == "test/error" => {
+                    Err(Error::InvalidConfiguration("UI closed".into()))
+                }
+                _ => Ok(ApprovalResponse::Decline),
+            }
+        });
+    let codex = AsyncCodex::connect(config).await.unwrap();
+    let thread = codex
+        .thread_start_with(&supervised_options())
+        .await
+        .unwrap();
+    for (method, code) in [
+        ("test/error", -32603),
+        ("test/panic", -32603),
+        ("item/fileChange/requestApproval", -32602),
+        ("test/unsupported", -32601),
+    ] {
+        let prompt = json!({"method":method, "params":{}, "id":method});
+        bounded(thread.run(format!("request:{prompt}")))
+            .await
+            .unwrap();
+        let response = runtime
+            .messages()
+            .into_iter()
+            .find(|msg| msg["id"] == method)
+            .unwrap();
+        assert_eq!(response["error"]["code"], code);
+        assert!(response.get("result").is_none());
+    }
     codex.close().await.unwrap();
 }

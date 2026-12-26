@@ -15,8 +15,7 @@ use crate::config::CodexConfig;
 use crate::error::{Error, Result, is_retryable_error};
 use crate::options::{
     ThreadForkOptions, ThreadListOptions, ThreadResumeOptions, ThreadStartOptions, TurnOptions,
-    apply_approval_mode, apply_history_selection, apply_sandbox_mode, apply_sandbox_policy,
-    serialize_options,
+    apply_history_selection, apply_sandbox_mode, apply_sandbox_policy, serialize_options,
 };
 use crate::transport::{NotificationReceiver, Transport};
 use crate::types::{
@@ -177,7 +176,8 @@ impl AsyncCodex {
 
     pub async fn thread_start_with(&self, options: &ThreadStartOptions) -> Result<AsyncThread> {
         let mut params = serialize_options(options)?;
-        apply_approval_mode(&mut params, Some(options.approval_mode));
+        self.config
+            .apply_approval_mode(&mut params, Some(&options.approval_mode))?;
         apply_sandbox_mode(&mut params, options.sandbox);
         let response: ThreadEnvelope = self
             .request("thread/start", Some(Value::Object(params)))
@@ -214,7 +214,8 @@ impl AsyncCodex {
         options: &ThreadResumeOptions,
     ) -> Result<AsyncThread> {
         let mut params = serialize_options(options)?;
-        apply_approval_mode(&mut params, options.approval_mode);
+        self.config
+            .apply_approval_mode(&mut params, options.approval_mode.as_ref())?;
         apply_history_selection(&mut params, options.include_turns);
         apply_sandbox_mode(&mut params, options.sandbox);
         params.insert("threadId".into(), Value::String(thread_id.into()));
@@ -238,7 +239,8 @@ impl AsyncCodex {
         options: &ThreadForkOptions,
     ) -> Result<AsyncThread> {
         let mut params = serialize_options(options)?;
-        apply_approval_mode(&mut params, options.approval_mode);
+        self.config
+            .apply_approval_mode(&mut params, options.approval_mode.as_ref())?;
         apply_history_selection(&mut params, options.include_turns);
         apply_sandbox_mode(&mut params, options.sandbox);
         params.insert("threadId".into(), Value::String(thread_id.into()));
@@ -428,9 +430,11 @@ impl AsyncThread {
         input: impl Into<RunInput>,
         options: &TurnOptions,
     ) -> Result<AsyncTurnHandle> {
-        let transport = self.codex.transport().await?;
         let mut params = serialize_options(options)?;
-        apply_approval_mode(&mut params, options.approval_mode);
+        self.codex
+            .config
+            .apply_approval_mode(&mut params, options.approval_mode.as_ref())?;
+        let transport = self.codex.transport().await?;
         apply_sandbox_policy(&mut params, options.sandbox);
         params.insert("threadId".into(), Value::String(self.id.clone()));
         let input = input.into();

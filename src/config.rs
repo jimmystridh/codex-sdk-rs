@@ -5,9 +5,10 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::VERSION;
+use crate::{ApprovalRequest, ApprovalResponse, AsyncApprovalHandler, VERSION};
 
-/// Callback used to answer app-server requests such as command approvals.
+/// Synchronous callback invoked on the stdout reader. Return promptly to keep other
+/// turns moving. Use [`CodexConfig::with_async_approval_handler`] for UI input.
 pub type ApprovalHandler =
     Arc<dyn Fn(&str, Option<&Value>) -> crate::Result<Value> + Send + Sync + 'static>;
 
@@ -23,7 +24,51 @@ pub struct CodexConfig {
     pub client_title: String,
     pub client_version: String,
     pub experimental_api: bool,
+    /// Synchronous Python-compatible handler used when no async handler is installed.
+    /// The default accepts command and file approvals and returns `{}` otherwise.
     pub approval_handler: ApprovalHandler,
+    /// Rust extension. Replaces the synchronous handler for all server requests.
+    pub async_approval_handler: Option<AsyncApprovalHandler>,
+}
+
+impl CodexConfig {
+    /// Handle server requests concurrently on the client's Tokio runtime.
+    ///
+    /// The handler takes precedence over [`Self::approval_handler`]. Await UI input
+    /// without blocking a Tokio worker. Pending futures are dropped when Codex
+    /// resolves the request or the connection closes. Return [`ApprovalResponse::Decline`]
+    /// when a prompt is dismissed. Handler errors are sent back to Codex.
+    ///
+    /// Select [`ApprovalMode::User`](crate::ApprovalMode::User) separately to route
+    /// on-request escalations to the user. For example, forward each prompt to a UI
+    /// with a dedicated reply channel and decline if the UI disconnects.
+    ///
+    /// ```
+    /// use codex_sdk_rs::{ApprovalRequest, ApprovalResponse, CodexConfig};
+    /// use tokio::sync::{mpsc, oneshot};
+    ///
+    /// type Prompt = (ApprovalRequest, oneshot::Sender<ApprovalResponse>);
+    /// let (ui, prompts) = mpsc::channel::<Prompt>(8);
+    /// let config = CodexConfig::default().with_async_approval_handler(move |request| {
+    ///     let ui = ui.clone();
+    ///     async move {
+    ///         let (reply, answer) = oneshot::channel();
+    ///         if ui.send((request, reply)).await.is_err() {
+    ///             return Ok(ApprovalResponse::Decline);
+    ///         }
+    ///         Ok(answer.await.unwrap_or(ApprovalResponse::Decline))
+    ///     }
+    /// });
+    /// ```
+    #[must_use]
+    pub fn with_async_approval_handler<F, Fut>(mut self, handler: F) -> Self
+    where
+        F: Fn(ApprovalRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = crate::Result<ApprovalResponse>> + Send + 'static,
+    {
+        self.async_approval_handler = Some(Arc::new(move |request| Box::pin(handler(request))));
+        self
+    }
 }
 
 impl std::fmt::Debug for CodexConfig {
@@ -44,6 +89,10 @@ impl std::fmt::Debug for CodexConfig {
             .field("client_version", &self.client_version)
             .field("experimental_api", &self.experimental_api)
             .field("approval_handler", &"<callback>")
+            .field(
+                "async_approval_handler",
+                &self.async_approval_handler.is_some(),
+            )
             .finish()
     }
 }
@@ -60,6 +109,7 @@ impl Default for CodexConfig {
             client_title: "Codex Rust SDK".into(),
             client_version: VERSION.into(),
             experimental_api: true,
+            async_approval_handler: None,
             approval_handler: Arc::new(|method, _params| {
                 Ok(match method {
                     "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {

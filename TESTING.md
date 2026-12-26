@@ -10,6 +10,11 @@ process and communicates over newline-delimited JSON-RPC stdio. It covers both
 facades, concurrent routing, early events, lifecycle operations, authentication
 flows, approvals, errors, malformed responses, and exact option serialization.
 
+The Rust approval extension has process tests for concurrent decisions,
+unrelated turn progress, interruption, cancellation on close, method-specific
+replies and handler failures. Run them with
+`cargo test --all-features --test sdk_integration`. They require no account.
+
 ```bash
 cargo test --all-features
 ```

@@ -88,6 +88,37 @@ async fn main() -> Result<()> {
 }
 ```
 
+## Interactive approvals (Rust extension)
+
+Python callers using `auto_review` or `deny_all` can keep the mappings above.
+To route escalations to your UI, install
+`CodexConfig::with_async_approval_handler` and select `ApprovalMode::User`.
+Use `ApprovalMode::Custom` for a different policy. For example, the
+[terminal example](examples/interactive.rs) uses this combination.
+
+```rust
+use codex_sdk_rs::{ApprovalMode, ApprovalsReviewer, AskForApproval, AskForApprovalValue};
+
+let mode = ApprovalMode::Custom {
+    policy: AskForApproval::Preset(AskForApprovalValue::Untrusted),
+    reviewer: ApprovalsReviewer::User,
+};
+```
+
+Existing Rust applications using the legacy callback keep its synchronous
+behavior. When migrating a callback, match on `ApprovalRequest` and return
+a typed `ApprovalResponse`. For example, the raw command result
+`{"decision":"acceptForSession"}` becomes
+`ApprovalResponse::Decision(ApprovalDecision::AcceptForSession)`.
+The [reference](COMPATIBILITY.md#interactive-approvals-rust-extension)
+lists every request and its decline behavior.
+
+When upgrading from 0.1.2, update exhaustive `CodexConfig` literals with
+`async_approval_handler: None` or use `..CodexConfig::default()`. Exhaustive
+matches on `ApprovalMode` must handle `User` and `Custom`. The enum now owns
+the custom policy and no longer implements `Copy`. Borrow it or call
+`mode.clone()` when using it more than once.
+
 ## Inputs
 
 Python input dataclasses have direct Rust equivalents. `InputItem` is convenient

@@ -7,6 +7,10 @@ All notable changes to this project are documented here. This project follows
 
 ### Added
 
+- [Interactive approvals](COMPATIBILITY.md#interactive-approvals-rust-extension)
+  as an opt-in Rust extension to the Python SDK. Both clients support
+  `ApprovalMode::User`, explicit policies and reviewers, and concurrent typed
+  handlers for commands, files, permissions, user questions and MCP elicitations.
 - `AgentMessageThreadItem::file_environment`,
   `FunctionCallOutputThreadItem::is_steer` and `kind`, and
   `Turn::client_turn_id`, which newer Codex runtimes send.
@@ -15,7 +19,10 @@ All notable changes to this project are documented here. This project follows
 
 ### Changed
 
-- **Breaking:** code that builds the structs above field by field must set the
+- **Breaking:** exhaustive `CodexConfig` literals need `async_approval_handler`.
+  `ApprovalMode` gains `User` and `Custom` and no longer implements `Copy`.
+  Existing approval defaults and the synchronous callback are unchanged.
+- **Breaking:** code that builds the updated thread items or turns field by field must set the
   new fields, and a `match` on every `PlanType` must handle the new plans.
 - **Breaking:** the new fields and plans are no longer reported in `extra` and
   `PlanType::Unknown`.

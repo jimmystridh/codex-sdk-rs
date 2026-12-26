@@ -165,6 +165,66 @@ Each turn handle has one consumable stream. Multiple handles attached to the
 same active turn receive independent event streams from their attachment
 points, while separate turns remain routed independently.
 
+## Interactive approvals (Rust extension)
+
+The default follows the pinned Python SDK. New threads use Codex auto review.
+If a command or file approval still reaches the client, the default synchronous
+callback **accepts it**. For human review, install an async handler and set
+`ApprovalMode::User`. These are separate choices. The handler answers incoming
+requests, while the mode tells Codex who should review escalations.
+
+Try the [terminal example](examples/interactive.rs) from this checkout with a
+signed-in Codex CLI. It starts an ephemeral read-only thread with the
+`untrusted` policy and asks before approving a command. It declines other
+requests. Codex decides which commands need a prompt.
+
+```bash
+cargo run --example interactive -- 'Run the project test suite and summarize the result.'
+```
+
+For an application with a UI, give each prompt its own reply channel. This
+example returns the client and a receiver for the UI task. Run that task
+concurrently with the turn. Dropping the reply sender declines the request.
+
+```rust,no_run
+use codex_sdk_rs::{
+    ApprovalMode, ApprovalRequest, ApprovalResponse, AsyncCodex, CodexConfig,
+    Result, ThreadStartOptions,
+};
+use tokio::sync::{mpsc, oneshot};
+
+type Prompt = (ApprovalRequest, oneshot::Sender<ApprovalResponse>);
+
+async fn connect() -> Result<(AsyncCodex, mpsc::Receiver<Prompt>)> {
+    let (ui, prompts) = mpsc::channel(8);
+    let config = CodexConfig::default().with_async_approval_handler(move |request| {
+        let ui = ui.clone();
+        async move {
+            let (reply, answer) = oneshot::channel();
+            if ui.send((request, reply)).await.is_err() {
+                return Ok(ApprovalResponse::Decline);
+            }
+            Ok(answer.await.unwrap_or(ApprovalResponse::Decline))
+        }
+    });
+    Ok((AsyncCodex::connect(config).await?, prompts))
+}
+
+async fn start(client: &AsyncCodex) -> Result<codex_sdk_rs::AsyncThread> {
+    client.thread_start_with(&ThreadStartOptions {
+        approval_mode: ApprovalMode::User,
+        ..Default::default()
+    }).await
+}
+```
+
+Use the same handler on the blocking client with `Codex::new(config)`. Keep
+the UI on a separate thread if the caller blocks on `run()`. The
+[approval reference](COMPATIBILITY.md#interactive-approvals-rust-extension)
+covers decisions, permission scopes, user questions, MCP forms and cancellation.
+See [migration notes](MIGRATION.md#interactive-approvals-rust-extension) for
+changes to existing Rust code.
+
 ## Documentation
 
 - [Python-to-Rust migration guide](MIGRATION.md)

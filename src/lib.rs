@@ -3,7 +3,10 @@
 //! [`AsyncCodex`] is the asynchronous client. With the default `blocking`
 //! feature, [`Codex`] provides the synchronous API familiar to Python SDK
 //! users.
+//!
+//! Rust also supports [interactive approval handlers](approvals) on both clients.
 
+pub mod approvals;
 mod async_client;
 #[cfg(feature = "blocking")]
 mod blocking;
@@ -13,6 +16,7 @@ mod options;
 mod transport;
 mod types;
 
+pub use approvals::*;
 pub use async_client::{
     AsyncChatgptLoginHandle, AsyncCodex, AsyncDeviceCodeLoginHandle, AsyncThread, AsyncTurnHandle,
     TurnStream, retry_on_overload,

@@ -58,12 +58,23 @@ macro_rules! forward_compatible_string_enum {
     };
 }
 
-/// High-level approval behavior matching the Python SDK.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+/// Approval behavior for escalations. Sandbox access is configured separately.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum ApprovalMode {
+    /// Python's `deny_all`. Codex does not ask to escalate.
     DenyAll,
+    /// Python's `auto_review`. Route on-request escalations to Codex review.
     #[default]
     AutoReview,
+    /// Rust extension. Route on-request approvals to the user.
+    /// Requires [`CodexConfig::with_async_approval_handler`](crate::CodexConfig::with_async_approval_handler).
+    User,
+    /// Rust extension. Explicit app-server policy and reviewer. Selecting
+    /// [`ApprovalsReviewer::User`] also requires an async handler.
+    Custom {
+        policy: AskForApproval,
+        reviewer: ApprovalsReviewer,
+    },
 }
 
 /// Filesystem access preset used for threads and turns.
@@ -120,10 +131,11 @@ pub enum AskForApprovalValue {
 }
 
 /// App-server approval policy, including future granular policy objects.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum AskForApproval {
     Preset(AskForApprovalValue),
+    /// The complete app-server object, including its `granular` key.
     Granular(Value),
 }
 

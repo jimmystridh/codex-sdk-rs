@@ -10,8 +10,9 @@ use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
-use tokio::task::JoinHandle;
+use tokio::task::{AbortHandle, Id, JoinHandle, JoinSet};
 
+use crate::approvals::{ApprovalRequest, AsyncApprovalHandler};
 use crate::config::{ApprovalHandler, CodexConfig};
 use crate::error::{Error, JsonRpcError, Result};
 use crate::types::Notification;
@@ -421,6 +422,7 @@ impl Transport {
             Arc::clone(&router),
             writer.downgrade(),
             Arc::clone(&config.approval_handler),
+            config.async_approval_handler.clone(),
             Arc::clone(&stderr_lines),
         ));
         let stderr_task = tokio::spawn(stderr_loop(stderr, stderr_lines));
@@ -547,6 +549,7 @@ impl Transport {
         }
 
         if let Some(task) = self.inner.reader_task.lock().await.take() {
+            task.abort();
             let _ = tokio::time::timeout(Duration::from_millis(500), task).await;
         }
         if let Some(task) = self.inner.stderr_task.lock().await.take() {
@@ -632,17 +635,97 @@ async fn writer_loop(
     }
 }
 
+#[derive(Default)]
+struct PendingApprovals {
+    tasks: JoinSet<Result<Value>>,
+    requests: HashMap<Id, (Value, AbortHandle)>,
+}
+
+impl PendingApprovals {
+    fn start(&mut self, handler: AsyncApprovalHandler, id: Value, method: String, params: Value) {
+        let task = self.tasks.spawn(async move {
+            let request = ApprovalRequest::decode(&method, params)
+                .map_err(|error| JsonRpcError::new(-32602, error.to_string(), None))?;
+            handler(request).await?.encode(&method)
+        });
+        self.requests.insert(task.id(), (id, task));
+    }
+
+    fn resolve(&mut self, request_id: &Value) {
+        self.requests.retain(|_, (id, task)| {
+            if id == request_id {
+                task.abort();
+                return false;
+            }
+            true
+        });
+    }
+
+    async fn next_reply(&mut self) -> Option<Value> {
+        while let Some(result) = self.tasks.join_next_with_id().await {
+            let (task_id, result) = match result {
+                Ok(reply) => reply,
+                Err(error) => (
+                    error.id(),
+                    Err(Error::InvalidConfiguration(
+                        "approval handler stopped".into(),
+                    )),
+                ),
+            };
+            // Codex can resolve a prompt just as its task finishes, before we see the result.
+            if let Some((id, _)) = self.requests.remove(&task_id) {
+                return Some(match result {
+                    Err(Error::JsonRpc(error)) => json!({"id": id, "error": {
+                        "code": error.code, "message": error.message, "data": error.data
+                    }}),
+                    result => approval_reply(&id, result),
+                });
+            }
+        }
+        None
+    }
+}
+
+fn approval_reply(id: &Value, result: Result<Value>) -> Value {
+    match result {
+        Ok(value) => json!({"id": id, "result": value}),
+        Err(error) => json!({
+            "id": id,
+            "error": {"code": -32603, "message": error.to_string()}
+        }),
+    }
+}
+
+fn queue_reply(writer: &mpsc::WeakUnboundedSender<Outgoing>, reply: &Value) -> Result<()> {
+    let writer = writer
+        .upgrade()
+        .ok_or_else(|| Error::TransportClosed("writer closed".into()))?;
+    queue_message(&writer, reply).map(drop)
+}
+
 async fn reader_loop(
     stdout: tokio::process::ChildStdout,
     router: Arc<Router>,
     writer: mpsc::WeakUnboundedSender<Outgoing>,
     approval_handler: ApprovalHandler,
+    async_handler: Option<AsyncApprovalHandler>,
     stderr_lines: Arc<Mutex<VecDeque<String>>>,
 ) {
     let _fail_waiters = FailOnDrop(Arc::clone(&router));
     let mut lines = BufReader::new(stdout).lines();
+    let mut pending = PendingApprovals::default();
     loop {
-        let line = match lines.next_line().await {
+        let next = tokio::select! {
+            Some(reply) = pending.next_reply(), if !pending.tasks.is_empty() => {
+                if let Err(error) = queue_reply(&writer, &reply) {
+                    router.fail_all(&error.to_string());
+                    return;
+                }
+                continue;
+            }
+            line = lines.next_line() => line,
+        };
+        let line = match next {
             Ok(Some(line)) => line,
             Ok(None) => {
                 let tail = stderr_lines
@@ -675,22 +758,30 @@ async fn reader_loop(
         let method = message.get("method").and_then(Value::as_str);
         match (method, message.get("id")) {
             (Some(method), Some(id)) => {
-                let response = match approval_handler(method, message.get("params")) {
-                    Ok(result) => json!({"id": id, "result": result}),
-                    Err(error) => json!({
-                        "id": id,
-                        "error": {"code": -32603, "message": error.to_string()}
-                    }),
-                };
-                let Some(writer) = writer.upgrade() else {
-                    return;
-                };
-                if let Err(error) = queue_message(&writer, &response) {
+                if let Some(handler) = &async_handler {
+                    pending.start(
+                        Arc::clone(handler),
+                        id.clone(),
+                        method.to_owned(),
+                        message.get("params").cloned().unwrap_or(Value::Null),
+                    );
+                    continue;
+                }
+                let response = approval_reply(id, approval_handler(method, message.get("params")));
+                if let Err(error) = queue_reply(&writer, &response) {
                     router.fail_all(&error.to_string());
                     return;
                 }
             }
             (Some(method), None) => {
+                if method == "serverRequest/resolved" {
+                    if let Some(id) = message
+                        .get("params")
+                        .and_then(|params| params.get("requestId"))
+                    {
+                        pending.resolve(id);
+                    }
+                }
                 let notification = Notification::from_wire(
                     method.to_owned(),
                     message.get("params").cloned().unwrap_or(Value::Null),

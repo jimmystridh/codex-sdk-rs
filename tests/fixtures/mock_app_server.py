@@ -13,7 +13,7 @@ thread_counter = 0
 turn_counter = 0
 account: dict[str, Any] | None = None
 thread_names: dict[str, str] = {}
-pending_approval: tuple[str, str, str] | None = None
+pending_approvals: dict[str | int, tuple[str, str, str]] = {}
 pending_join: tuple[str, str] | None = None
 runtime_version = os.environ.get("MOCK_CODEX_VERSION", "0.153.4")
 
@@ -212,9 +212,8 @@ for raw_line in sys.stdin:
     params = message.get("params") or {}
 
     if method is None:
-        if request_id == "approval-1" and pending_approval is not None:
-            thread_id, turn_id, prompt = pending_approval
-            pending_approval = None
+        if request_id in pending_approvals:
+            thread_id, turn_id, prompt = pending_approvals.pop(request_id)
             emit_turn(thread_id, turn_id, prompt)
         continue
     if request_id is None:
@@ -442,20 +441,36 @@ for raw_line in sys.stdin:
         )
         if prompt == "join-active":
             pending_join = (thread_id, turn_id)
-        elif prompt == "approval":
-            pending_approval = (thread_id, turn_id, prompt)
-            send(
-                {
-                    "id": "approval-1",
+        elif prompt == "approval" or prompt.startswith("request:"):
+            if prompt == "approval":
+                approval_id = f"approval-{turn_counter}"
+                request = {
                     "method": "item/commandExecution/requestApproval",
-                    "params": {"command": "true", "threadId": thread_id, "turnId": turn_id},
+                    "params": {"command": "true", "itemId": f"item-{turn_id}"},
                 }
-            )
+            else:
+                request = json.loads(prompt.removeprefix("request:"))
+                approval_id = request.pop("id", turn_counter)
+            request["params"].setdefault("threadId", thread_id)
+            request["params"].setdefault("turnId", turn_id)
+            pending_approvals[approval_id] = (thread_id, turn_id, prompt)
+            send({"id": approval_id, **request})
         else:
             emit_turn(thread_id, turn_id, prompt)
     elif method == "turn/steer":
         send({"id": request_id, "result": {"turnId": params["expectedTurnId"]}})
     elif method == "turn/interrupt":
+        for approval_id, (thread_id, turn_id, _) in list(pending_approvals.items()):
+            if turn_id == params["turnId"]:
+                pending_approvals.pop(approval_id)
+                send({
+                    "method": "serverRequest/resolved",
+                    "params": {"threadId": thread_id, "requestId": approval_id},
+                })
+                send({
+                    "method": "turn/completed",
+                    "params": {"threadId": thread_id, "turn": turn_record(turn_id, "interrupted")},
+                })
         send({"id": request_id, "result": {}})
     elif method == "test/pause":
         time.sleep(params["seconds"])

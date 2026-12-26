@@ -32,9 +32,82 @@ The machine-readable snapshot in `upstream/python-sdk-contract.json` captures:
 | Concurrent requests and per-turn routing | Implemented |
 | Early notification buffering | Implemented |
 | Multiple subscriptions to one active turn | Implemented |
-| Server approval request handling | Implemented |
+| Default server approval replies | Implemented |
 | JSON-RPC error mapping and overload retry | Implemented |
 | Unknown notification and enum forward compatibility | Implemented |
+
+## Interactive approvals (Rust extension)
+
+The pinned Python [public approval modes](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/sdk/python/src/openai_codex/_approval_mode.py)
+are `auto_review` and `deny_all`. Its [low-level client](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/sdk/python/src/openai_codex/client.py#L833-L894)
+calls a synchronous callback on the reader thread. Rust exposes that behavior
+through `CodexConfig::approval_handler`. The async handler, typed request and
+response API, and explicit user and custom modes are Rust extensions over
+[existing app-server methods](https://github.com/openai/codex/tree/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/app-server-protocol/schema/typescript/v2).
+They are outside the pinned Python contract snapshot.
+
+### Policy and reviewer
+
+| Rust mode | Wire `approvalPolicy` | Wire `approvalsReviewer` | Python equivalent |
+|---|---|---|---|
+| `ApprovalMode::AutoReview` (new thread default) | `on-request` | `auto_review` | `auto_review` |
+| `ApprovalMode::DenyAll` | `never` | omitted | `deny_all` |
+| `ApprovalMode::User` | `on-request` | `user` | Rust extension |
+| `ApprovalMode::Custom { policy, reviewer }` | supplied `AskForApproval` | supplied `ApprovalsReviewer` | Rust extension |
+
+Set `approval_mode` on `ThreadStartOptions`, or use `Some(mode)` on
+`ThreadResumeOptions`, `ThreadForkOptions` and `TurnOptions`. Omitting the
+override leaves both fields out of the request. A turn override can persist
+on the thread. Install the handler on each new client that resumes a thread
+using human review, including when inheriting settings.
+
+Explicitly selecting the user reviewer requires an async handler. Both clients
+return `Error::InvalidConfiguration` before sending that operation if it is
+missing. Installing a handler alone leaves the reviewer unchanged. The sandbox
+is independent. For example, `DenyAll` prevents approval escalations and still
+allows commands that already fit the sandbox.
+
+### Answering requests
+
+`CodexConfig::with_async_approval_handler` replaces the synchronous callback
+for **all** server requests on that connection. Each invocation returns
+`Result<ApprovalResponse>`. The following variants pair with the corresponding
+`ApprovalRequest`. The transport associates each reply with its original
+JSON-RPC ID. Use a separate reply channel for each prompt, even if several
+prompts refer to the same turn or item.
+
+| Request variant | Response variant | Meaning of `ApprovalResponse::Decline` |
+|---|---|---|
+| `Command`, `FileChange` | `Decision(Accept)`, `Decision(AcceptForSession)`, `Decision(Decline)` or `Decision(Cancel)` using `ApprovalDecision` | Decline this request |
+| `Permissions` | `Permissions { permissions, scope }` with the approved subset and `PermissionGrantScope::Turn` or `Session` | Empty grant for this turn |
+| `UserInput` | `UserInput` mapping question IDs to lists of answers | Empty answer map |
+| `Elicitation` | `Elicitation { action, content, meta }` for MCP forms or URLs | Decline with null content and metadata |
+| `Other { method, params }` | `Raw` with the exact result for a method you support | JSON-RPC method not found (`-32601`) |
+
+Codex controls the scope of `AcceptForSession`. The SDK does not blanket-approve
+later commands or file changes. For a file change, use the item ID to display
+the matching diff from the turn stream. For user input, honor `is_secret`.
+An MCP elicitation can have no turn ID. Extra request fields are available
+through `extra`. Use `Raw` only when you need to supply the wire result yourself,
+for example for a command policy amendment.
+
+### Concurrency and errors
+
+Both clients run async handlers on Tokio. Await input without blocking the
+worker. Each handler runs independently, so prompts may finish out of order
+and other turns can stream or interrupt. The SDK sets no prompt timeout.
+Use an application deadline if needed. A `serverRequest/resolved` notification
+cancels the matching outstanding handler and remains visible to the client.
+Closing the transport drops pending handlers. A UI using the
+[example reply channel](examples/interactive.rs) can watch `reply.closed()`
+to dismiss a stale prompt.
+
+Malformed parameters for a known request return `-32602`. A mismatched typed
+reply, handler error or panic returns `-32603` for that request. An explicit
+`Error::JsonRpc` preserves its code and data. A failed async handler never
+falls back to the synchronous callback. The legacy callback still runs
+inline and should return promptly. Its default accepts command and file
+requests and returns an empty object for other methods.
 
 ## Deliberate Rust adaptations
 

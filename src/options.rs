@@ -2,8 +2,9 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::{
-    ApprovalMode, Error, Personality, ReasoningEffort, ReasoningSummary, Sandbox, SortDirection,
-    ThreadListCwdFilter, ThreadSortKey, ThreadSource, ThreadSourceKind, ThreadStartSource,
+    ApprovalMode, ApprovalsReviewer, AskForApproval, AskForApprovalValue, CodexConfig, Error,
+    Personality, ReasoningEffort, ReasoningSummary, Sandbox, SortDirection, ThreadListCwdFilter,
+    ThreadSortKey, ThreadSource, ThreadSourceKind, ThreadStartSource,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -158,19 +159,31 @@ pub(crate) fn serialize_options<T: Serialize>(options: &T) -> crate::Result<Map<
     Ok(values)
 }
 
-pub(crate) fn apply_approval_mode(values: &mut Map<String, Value>, mode: Option<ApprovalMode>) {
-    match mode {
-        None => {}
-        Some(ApprovalMode::AutoReview) => {
-            values.insert("approvalPolicy".into(), Value::String("on-request".into()));
-            values.insert(
-                "approvalsReviewer".into(),
-                Value::String("auto_review".into()),
-            );
+impl CodexConfig {
+    pub(crate) fn apply_approval_mode(
+        &self,
+        values: &mut Map<String, Value>,
+        mode: Option<&ApprovalMode>,
+    ) -> crate::Result<()> {
+        let on_request = AskForApproval::Preset(AskForApprovalValue::OnRequest);
+        let (policy, reviewer) = match mode {
+            None => return Ok(()),
+            Some(ApprovalMode::AutoReview) => (&on_request, ApprovalsReviewer::AutoReview),
+            Some(ApprovalMode::User) => (&on_request, ApprovalsReviewer::User),
+            Some(ApprovalMode::Custom { policy, reviewer }) => (policy, *reviewer),
+            Some(ApprovalMode::DenyAll) => {
+                values.insert("approvalPolicy".into(), Value::String("never".into()));
+                return Ok(());
+            }
+        };
+        if reviewer == ApprovalsReviewer::User && self.async_approval_handler.is_none() {
+            return Err(Error::InvalidConfiguration(
+                "User review requires CodexConfig::with_async_approval_handler".into(),
+            ));
         }
-        Some(ApprovalMode::DenyAll) => {
-            values.insert("approvalPolicy".into(), Value::String("never".into()));
-        }
+        values.insert("approvalPolicy".into(), serde_json::to_value(policy)?);
+        values.insert("approvalsReviewer".into(), serde_json::to_value(reviewer)?);
+        Ok(())
     }
 }
 
@@ -215,17 +228,22 @@ mod tests {
     #[test]
     fn option_helpers_encode_all_approval_and_sandbox_modes() {
         let mut values = Map::new();
-        apply_approval_mode(&mut values, None);
+        let config = CodexConfig::default();
+        config.apply_approval_mode(&mut values, None).unwrap();
         apply_sandbox_mode(&mut values, None);
         apply_sandbox_policy(&mut values, None);
         apply_history_selection(&mut values, None);
         assert!(values.is_empty());
 
-        apply_approval_mode(&mut values, Some(ApprovalMode::AutoReview));
+        config
+            .apply_approval_mode(&mut values, Some(&ApprovalMode::AutoReview))
+            .unwrap();
         assert_eq!(values["approvalPolicy"], "on-request");
         assert_eq!(values["approvalsReviewer"], "auto_review");
 
-        apply_approval_mode(&mut values, Some(ApprovalMode::DenyAll));
+        config
+            .apply_approval_mode(&mut values, Some(&ApprovalMode::DenyAll))
+            .unwrap();
         assert_eq!(values["approvalPolicy"], "never");
         apply_sandbox_mode(&mut values, Some(Sandbox::FullAccess));
         assert_eq!(values["sandbox"], "danger-full-access");
