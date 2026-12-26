@@ -5,6 +5,11 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+### Added
+
+- Read account usage windows with `rate_limits()` and supply text history
+  with `thread.inject_history()` on the async and blocking clients.
+
 ## [0.2.0] - 2026-12-26
 
 ### Added

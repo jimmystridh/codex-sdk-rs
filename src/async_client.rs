@@ -165,6 +165,12 @@ impl AsyncCodex {
             .await
     }
 
+    /// Read the active account's usage windows without sending a model prompt.
+    pub async fn rate_limits(&self) -> Result<crate::AccountRateLimits> {
+        self.request("account/rateLimits/read", Some(json!({})))
+            .await
+    }
+
     pub async fn logout(&self) -> Result<()> {
         let _: EmptyObject = self.request("account/logout", None).await?;
         Ok(())
@@ -494,6 +500,32 @@ impl AsyncThread {
                 Some(json!({"threadId": self.id, "name": name.into()})),
             )
             .await
+    }
+
+    /// Insert prior messages into this thread without starting a turn.
+    /// If the transport fails, check delivery before retrying to avoid duplicates.
+    pub async fn inject_history(&self, messages: &[crate::HistoryMessage]) -> Result<()> {
+        if messages.is_empty() {
+            return Ok(());
+        }
+        let items: Vec<_> = messages
+            .iter()
+            .map(|message| {
+                let (role, kind, text) = match message {
+                    crate::HistoryMessage::User(text) => ("user", "input_text", text),
+                    crate::HistoryMessage::Assistant(text) => ("assistant", "output_text", text),
+                };
+                json!({"type": "message", "role": role, "content": [{"type": kind, "text": text}]})
+            })
+            .collect();
+        let _: EmptyObject = self
+            .codex
+            .request(
+                "thread/inject_items",
+                Some(json!({"threadId": self.id, "items": items})),
+            )
+            .await?;
+        Ok(())
     }
 
     pub async fn compact(&self) -> Result<ThreadCompactStartResponse> {

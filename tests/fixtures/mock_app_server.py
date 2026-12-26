@@ -312,6 +312,17 @@ for raw_line in sys.stdin:
                 },
             }
         )
+    elif method == "account/rateLimits/read":
+        window = {"usedPercent": 37, "windowDurationMins": 300, "resetsAt": 123456}
+        snapshot = {"primary": window, "secondary": None, "future": True}
+        send({"id": request_id, "result": {
+            "rateLimits": snapshot, "rateLimitsByLimitId": {"codex": snapshot},
+        }})
+    elif method == "thread/inject_items":
+        if os.environ.get("MOCK_NO_INJECT"):
+            send({"id": request_id, "error": {"code": -32601, "message": "Method not found"}})
+        else:
+            send({"id": request_id, "result": {}})
     elif method == "account/logout":
         account = None
         send({"id": request_id, "result": {}})

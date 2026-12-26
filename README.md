@@ -165,6 +165,17 @@ Each turn handle has one consumable stream. Multiple handles attached to the
 same active turn receive independent event streams from their attachment
 points, while separate turns remain routed independently.
 
+## History and usage (Rust extensions)
+
+`client.rate_limits()` reads the signed-in account's primary, secondary and
+per-limit usage windows. A missing window means no estimate is available.
+`thread.inject_history(&[HistoryMessage::User(text), HistoryMessage::Assistant(reply)])`
+inserts prior messages in order without starting a model turn. Both methods
+support blocking and async clients (add `.await` for async). Only pass history
+the receiving account is allowed to see. If the server replies with JSON-RPC
+error `-32601`, the method is unavailable. A dropped connection can leave
+delivery uncertain. Verify it before retrying.
+
 ## Interactive approvals (Rust extension)
 
 The default follows the pinned Python SDK. New threads use Codex auto review.

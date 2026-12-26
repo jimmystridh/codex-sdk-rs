@@ -887,6 +887,47 @@ pub enum Account {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RateLimitWindow {
+    /// Percentage consumed, on a scale of 0 to 100.
+    pub used_percent: f64,
+    pub window_duration_mins: Option<u64>,
+    /// Unix time in seconds.
+    pub resets_at: Option<i64>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RateLimitSnapshot {
+    pub primary: Option<RateLimitWindow>,
+    pub secondary: Option<RateLimitWindow>,
+    pub limit_id: Option<String>,
+    pub limit_name: Option<String>,
+    pub plan_type: Option<PlanType>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountRateLimits {
+    pub rate_limits: RateLimitSnapshot,
+    pub rate_limits_by_limit_id: Option<std::collections::BTreeMap<String, RateLimitSnapshot>>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A past message, supplied as context without starting a turn. System and
+/// developer instructions are deliberately outside this text-only interface.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HistoryMessage {
+    User(String),
+    Assistant(String),
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GetAccountResponse {
     pub account: Option<Account>,
     pub requires_openai_auth: bool,

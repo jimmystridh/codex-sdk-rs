@@ -65,6 +65,55 @@ impl MockRuntime {
     }
 }
 
+#[tokio::test]
+async fn history_and_usage_are_independent_of_turns() {
+    use codex_sdk_rs::HistoryMessage;
+    let runtime = MockRuntime::new();
+    let client = AsyncCodex::new(runtime.config.clone());
+    let limits = client.rate_limits().await.unwrap();
+    let snapshot = &limits.rate_limits_by_limit_id.unwrap()["codex"];
+    assert_eq!(snapshot.extra["future"], true);
+    assert!((snapshot.primary.as_ref().unwrap().used_percent - 37.0).abs() < f64::EPSILON);
+    assert_eq!(
+        snapshot.primary.as_ref().unwrap().window_duration_mins,
+        Some(300)
+    );
+    assert!(snapshot.secondary.is_none());
+    let thread = client.thread_start().await.unwrap();
+    thread.inject_history(&[]).await.unwrap();
+    thread
+        .inject_history(&[
+            HistoryMessage::User("before".into()),
+            HistoryMessage::Assistant("done".into()),
+        ])
+        .await
+        .unwrap();
+    let messages = runtime.messages();
+    let mut injections = messages
+        .iter()
+        .filter(|m| m["method"] == "thread/inject_items");
+    assert_eq!(
+        injections.next().unwrap()["params"],
+        json!({"threadId":thread.id,"items":[
+            {"type":"message","role":"user","content":[{"type":"input_text","text":"before"}]},
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}
+        ]})
+    );
+    assert!(injections.next().is_none());
+    assert!(!messages.iter().any(|m| m["method"] == "turn/start"));
+    client.close().await.unwrap();
+
+    let runtime = MockRuntime::new().with_env("MOCK_NO_INJECT", "1");
+    let client = AsyncCodex::new(runtime.config.clone());
+    let thread = client.thread_start().await.unwrap();
+    let failure = thread
+        .inject_history(&[HistoryMessage::User("previous".into())])
+        .await
+        .unwrap_err();
+    assert!(matches!(failure, Error::JsonRpc(error) if error.code == -32601));
+    client.close().await.unwrap();
+}
+
 fn assert_async_wire_contract(messages: &[Value]) {
     let thread_start = messages
         .iter()
@@ -291,6 +340,11 @@ fn blocking_facade_covers_lifecycle_options_and_handle_accessors() {
     assert_eq!(thread.read_with_turns(true).unwrap().thread.turns.len(), 1);
     thread.set_name("blocking").unwrap();
     thread.compact().unwrap();
+    let limits = codex.rate_limits().unwrap();
+    assert_eq!(limits.rate_limits.primary.unwrap().resets_at, Some(123_456));
+    thread
+        .inject_history(&[codex_sdk_rs::HistoryMessage::User("past".into())])
+        .unwrap();
     assert_eq!(
         thread
             .run_with("with-options", &TurnOptions::default())

@@ -36,6 +36,13 @@ The machine-readable snapshot in `upstream/python-sdk-contract.json` captures:
 | JSON-RPC error mapping and overload retry | Implemented |
 | Unknown notification and enum forward compatibility | Implemented |
 
+## History and usage (Rust extensions)
+
+Both clients expose `account/rateLimits/read` as `rate_limits()`. Thread
+handles expose `thread/inject_items` as `inject_history()` for text user and
+assistant messages. Both require support in the installed app server and
+are outside the pinned Python contract. Neither method starts a turn.
+
 ## Interactive approvals (Rust extension)
 
 The pinned Python [public approval modes](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/sdk/python/src/openai_codex/_approval_mode.py)

@@ -103,6 +103,11 @@ impl Codex {
             .block_on(self.core.client.account_with_refresh(refresh_token))
     }
 
+    /// Read the active account's usage windows without sending a model prompt.
+    pub fn rate_limits(&self) -> Result<crate::AccountRateLimits> {
+        self.core.block_on(self.core.client.rate_limits())
+    }
+
     pub fn logout(&self) -> Result<()> {
         self.core.block_on(self.core.client.logout())
     }
@@ -286,6 +291,11 @@ impl Thread {
 
     pub fn set_name(&self, name: impl Into<String>) -> Result<ThreadSetNameResponse> {
         self.core.block_on(self.inner.set_name(name))
+    }
+
+    /// Insert prior messages without starting a turn. See [`AsyncThread::inject_history`].
+    pub fn inject_history(&self, messages: &[crate::HistoryMessage]) -> Result<()> {
+        self.core.block_on(self.inner.inject_history(messages))
     }
 
     pub fn compact(&self) -> Result<ThreadCompactStartResponse> {
