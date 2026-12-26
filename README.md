@@ -65,7 +65,7 @@ Disable the blocking facade for async-only applications:
 
 ```toml
 [dependencies]
-codex-sdk-rs = { version = "0.1", default-features = false }
+codex-sdk-rs = { version = "0.2", default-features = false }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tokio-stream = "0.1"
 ```
