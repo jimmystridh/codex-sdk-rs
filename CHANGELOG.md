@@ -5,7 +5,13 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-28
+
 ### Added
+
+- Observe notifications in wire order across threads, including child turns
+  that finish after a parent stream closes. Both clients support targeted
+  interruption, typed thread unsubscription and process ID inspection.
 
 - Track compaction on idle threads with `compact_turn()` on both clients.
 - Read account usage windows with `rate_limits()` and supply text history
@@ -92,7 +98,8 @@ All notable changes to this project are documented here. This project follows
   line-coverage gate.
 - Weekly upstream contract drift detection and migration documentation.
 
-[Unreleased]: https://github.com/jimmystridh/codex-sdk-rs/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/jimmystridh/codex-sdk-rs/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/jimmystridh/codex-sdk-rs/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/jimmystridh/codex-sdk-rs/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/jimmystridh/codex-sdk-rs/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/jimmystridh/codex-sdk-rs/compare/v0.1.0...v0.1.1
