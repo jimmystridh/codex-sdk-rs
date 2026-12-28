@@ -1471,11 +1471,7 @@ mod tests {
 
         let followed = router.subscribe_turn("turn-1", 0);
         router.route_notification(turn_event("turn-1"));
-        assert!(
-            router.turn_states.lock().unwrap()["turn-1"]
-                .events
-                .is_empty()
-        );
+        assert_eq!(router.turn_states.lock().unwrap()["turn-1"].events.len(), 0);
         router.unsubscribe_turn("turn-1", followed.id);
         router.route_notification(turn_completed("turn-1"));
         assert!(router.turn_states.lock().unwrap().is_empty());

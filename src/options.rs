@@ -123,9 +123,27 @@ pub struct ThreadForkOptions {
     pub thread_source: Option<ThreadSource>,
 }
 
+/// Native collaboration mode for a turn. Send Default to exit Plan explicitly.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "mode", content = "settings", rename_all = "lowercase")]
+pub enum CollaborationMode {
+    Default(CollaborationSettings),
+    Plan(CollaborationSettings),
+}
+
+/// The app-server uses `snake_case` inside `collaborationMode.settings`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CollaborationSettings {
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collaboration_mode: Option<CollaborationMode>,
     #[serde(skip)]
     pub approval_mode: Option<ApprovalMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -213,6 +231,32 @@ mod tests {
     use super::*;
     use serde::Serializer;
     use serde_json::json;
+
+    #[test]
+    fn native_plan_and_explicit_return_to_default() {
+        let mut options = TurnOptions::default();
+        assert!(
+            serialize_options(&options)
+                .unwrap()
+                .get("collaborationMode")
+                .is_none()
+        );
+        let mut settings = CollaborationSettings {
+            model: "fixture".into(),
+            reasoning_effort: Some(ReasoningEffort::Low),
+        };
+        options.collaboration_mode = Some(CollaborationMode::Plan(settings.clone()));
+        assert_eq!(
+            serialize_options(&options).unwrap()["collaborationMode"],
+            json!({"mode":"plan","settings":{"model":"fixture","reasoning_effort":"low"}})
+        );
+        settings.reasoning_effort = None;
+        options.collaboration_mode = Some(CollaborationMode::Default(settings));
+        assert_eq!(
+            serialize_options(&options).unwrap()["collaborationMode"],
+            json!({"mode":"default","settings":{"model":"fixture"}})
+        );
+    }
 
     struct Scalar;
 

@@ -191,6 +191,7 @@ impl AsyncCodex {
         Ok(AsyncThread {
             codex: self.clone(),
             id: response.thread.id,
+            model: response.model.or(response.thread.model),
         })
     }
 
@@ -231,6 +232,7 @@ impl AsyncCodex {
         Ok(AsyncThread {
             codex: self.clone(),
             id: response.thread.id,
+            model: response.model.or(response.thread.model),
         })
     }
 
@@ -256,6 +258,7 @@ impl AsyncCodex {
         Ok(AsyncThread {
             codex: self.clone(),
             id: response.thread.id,
+            model: response.model.or(response.thread.model),
         })
     }
 
@@ -280,6 +283,7 @@ impl AsyncCodex {
         Ok(AsyncThread {
             codex: self.clone(),
             id: response.thread.id,
+            model: response.model.or(response.thread.model),
         })
     }
 
@@ -314,6 +318,25 @@ impl AsyncCodex {
             .expect("transport lock poisoned")
             .clone()?;
         transport.pid().await
+    }
+
+    /// Steer an observed turn without resuming the thread or starting a new turn.
+    /// The server rejects the request if the expected turn is no longer active.
+    pub async fn steer_turn(
+        &self,
+        thread: &str,
+        turn: &str,
+        input: impl Into<Input>,
+    ) -> Result<TurnSteerResponse> {
+        self.request(
+            "turn/steer",
+            Some(json!({
+                "threadId": thread,
+                "expectedTurnId": turn,
+                "input": input.into(),
+            })),
+        )
+        .await
     }
 
     /// Interrupt a specific turn, including an observed child without a local handle.
@@ -455,6 +478,8 @@ impl Default for AsyncCodex {
 /// Asynchronous thread handle.
 #[derive(Clone, Debug)]
 pub struct AsyncThread {
+    /// Effective model when this handle was opened, if reported by the server.
+    pub model: Option<String>,
     codex: AsyncCodex,
     pub id: String,
 }
@@ -612,14 +637,7 @@ pub struct AsyncTurnHandle {
 impl AsyncTurnHandle {
     pub async fn steer(&self, input: impl Into<Input>) -> Result<TurnSteerResponse> {
         self.codex
-            .request(
-                "turn/steer",
-                Some(json!({
-                    "threadId": self.thread_id,
-                    "expectedTurnId": self.id,
-                    "input": input.into(),
-                })),
-            )
+            .steer_turn(&self.thread_id, &self.id, input)
             .await
     }
 
@@ -1015,6 +1033,7 @@ enum LoginStartResponse {
 
 #[derive(Debug, Deserialize)]
 struct ThreadEnvelope {
+    model: Option<String>,
     thread: ThreadData,
 }
 

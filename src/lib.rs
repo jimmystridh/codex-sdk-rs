@@ -28,7 +28,8 @@ pub use blocking::{
 pub use config::{ApprovalHandler, CodexConfig};
 pub use error::{Error, JsonRpcError, JsonRpcErrorKind, Result, is_retryable_error};
 pub use options::{
-    ThreadForkOptions, ThreadListOptions, ThreadResumeOptions, ThreadStartOptions, TurnOptions,
+    CollaborationMode, CollaborationSettings, ThreadForkOptions, ThreadListOptions,
+    ThreadResumeOptions, ThreadStartOptions, TurnOptions,
 };
 pub use types::*;
 

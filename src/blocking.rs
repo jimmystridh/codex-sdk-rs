@@ -260,6 +260,11 @@ pub struct Thread {
 }
 
 impl Thread {
+    /// Effective model when this handle was opened, if reported by the server.
+    pub fn model(&self) -> Option<&str> {
+        self.inner.model.as_deref()
+    }
+
     pub fn id(&self) -> &str {
         &self.id
     }

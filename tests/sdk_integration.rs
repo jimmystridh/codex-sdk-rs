@@ -773,7 +773,7 @@ async fn explicit_user_review_never_falls_back_to_auto_accept() {
             Err(Error::InvalidConfiguration(message)) if message.contains("with_async_approval_handler")
         ));
     }
-    assert!(runtime.messages().is_empty());
+    assert_eq!(runtime.messages().len(), 0);
 }
 
 #[tokio::test]
@@ -1164,6 +1164,11 @@ async fn observe_late_child_after_parent_stream_ends_and_unload_one_thread() {
     let sibling = client.thread_start().await.unwrap();
     let response = bounded(parent.run("review")).await.unwrap();
     assert_eq!(response.status, TurnStatus::Completed);
+    let response = client
+        .steer_turn("child", "child-turn", "Focus on the tests")
+        .await
+        .unwrap();
+    assert_eq!(response.turn_id, "child-turn");
     client.interrupt_turn("child", "child-turn").await.unwrap();
     assert_eq!(
         client.unsubscribe_thread(&parent.id).await.unwrap(),
@@ -1205,6 +1210,10 @@ async fn observe_late_child_after_parent_stream_ends_and_unload_one_thread() {
     assert_eq!(closed, vec![parent.id]);
     assert!(rx.try_recv().is_err());
     let input = runtime.messages();
+    let steer = input.iter().find(|m| m["method"] == "turn/steer").unwrap();
+    assert_eq!(steer["params"]["threadId"], "child");
+    assert_eq!(steer["params"]["expectedTurnId"], "child-turn");
+    assert_eq!(steer["params"]["input"][0]["text"], "Focus on the tests");
     let interrupt = input
         .iter()
         .find(|m| m["method"] == "turn/interrupt")

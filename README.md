@@ -130,6 +130,13 @@ fn process_notification(thread: &Thread) -> Result<()> {
 }
 ```
 
+Use `TurnOptions::collaboration_mode` to select `CollaborationMode::Plan(settings)`
+or explicitly return to `CollaborationMode::Default(settings)` on a later turn.
+`CollaborationSettings` takes a model slug and optional reasoning effort.
+The server may report the effective model on open via `AsyncThread::model`
+or `Thread::model()`. Sandbox and approval policies remain independent.
+Omitting the mode preserves existing wire behavior.
+
 `ThreadResumeOptions::include_turns` and `ThreadForkOptions::include_turns`
 control response history hydration. These fields, `ExternalMessage`,
 `TurnOptions::source`, and `TurnOptions::turn_service_tier` require Codex CLI

@@ -5,6 +5,11 @@ All notable changes to this project are documented here. This project follows
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-28
+
+- Choose Plan or Default collaboration mode on each turn and read the resolved thread model.
+- Steer an observed child turn by its thread ID and expected turn ID.
+
 ## [0.2.1] - 2026-12-28
 
 ### Added
