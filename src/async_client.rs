@@ -292,6 +292,51 @@ impl AsyncCodex {
             .await
     }
 
+    /// Observe subsequent notifications on the existing reader, including child turns.
+    ///
+    /// Install once per connection, before starting work. This replaces
+    /// [the global queue](Self::next_notification) and preserves turn streams.
+    /// The callback must return immediately. Send work to a separate task, and
+    /// treat `None` as end of transport. Earlier events are not replayed.
+    pub async fn observe(
+        &self,
+        f: impl Fn(Option<&Notification>) + Send + Sync + 'static,
+    ) -> Result<()> {
+        self.transport().await?.observe(Box::new(f))
+    }
+
+    /// The app-server process ID, if connected. Does not launch a new process.
+    pub async fn process_id(&self) -> Option<u32> {
+        let transport = self
+            .state
+            .transport
+            .read()
+            .expect("transport lock poisoned")
+            .clone()?;
+        transport.pid().await
+    }
+
+    /// Interrupt a specific turn, including an observed child without a local handle.
+    pub async fn interrupt_turn(&self, thread: &str, turn: &str) -> Result<TurnInterruptResponse> {
+        self.request(
+            "turn/interrupt",
+            Some(json!({"threadId":thread,"turnId":turn})),
+        )
+        .await
+    }
+
+    /// Remove one subscription. For `Unsubscribed`, also wait for `thread/closed`.
+    pub async fn unsubscribe_thread(&self, thread: &str) -> Result<crate::ThreadUnsubscribeStatus> {
+        #[derive(Deserialize)]
+        struct Response {
+            status: crate::ThreadUnsubscribeStatus,
+        }
+        let response: Response = self
+            .request("thread/unsubscribe", Some(json!({"threadId":thread})))
+            .await?;
+        Ok(response.status)
+    }
+
     pub async fn next_notification(&self) -> Result<Notification> {
         self.transport().await?.next_global_notification().await
     }
@@ -579,12 +624,7 @@ impl AsyncTurnHandle {
     }
 
     pub async fn interrupt(&self) -> Result<TurnInterruptResponse> {
-        self.codex
-            .request(
-                "turn/interrupt",
-                Some(json!({"threadId": self.thread_id, "turnId": self.id})),
-            )
-            .await
+        self.codex.interrupt_turn(&self.thread_id, &self.id).await
     }
 
     pub fn stream(&self) -> Result<TurnStream> {

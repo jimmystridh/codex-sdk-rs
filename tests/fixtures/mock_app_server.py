@@ -362,6 +362,16 @@ for raw_line in sys.stdin:
         thread_counter += 1
         thread_id = f"thread-{thread_counter}"
         send({"id": request_id, "result": {"thread": thread_record(thread_id)}})
+    elif method == "thread/unsubscribe":
+        thread_id = params["threadId"]
+        status = {
+            "missing": "notLoaded",
+            "other": "notSubscribed",
+            "future": "unknown",
+        }.get(thread_id, "unsubscribed")
+        send({"id": request_id, "result": {"status": status}})
+        if status == "unsubscribed":
+            send({"method": "thread/closed", "params": {"threadId": thread_id}})
     elif method == "thread/archive":
         send({"id": request_id, "result": {}})
     elif method == "thread/unarchive":
@@ -475,11 +485,18 @@ for raw_line in sys.stdin:
             request["params"].setdefault("turnId", turn_id)
             pending_approvals[approval_id] = (thread_id, turn_id, prompt)
             send({"id": approval_id, **request})
+            if approval_id == "ordered":
+                send({"method": "test/after-request", "params": {"threadId": thread_id}})
         else:
             emit_turn(thread_id, turn_id, prompt)
     elif method == "turn/steer":
         send({"id": request_id, "result": {"turnId": params["expectedTurnId"]}})
     elif method == "turn/interrupt":
+        if params["threadId"] == "child":
+            send({
+                "method": "turn/completed",
+                "params": {"threadId": "child", "turn": turn_record(params["turnId"], "interrupted")},
+            })
         for approval_id, (thread_id, turn_id, _) in list(pending_approvals.items()):
             if turn_id == params["turnId"]:
                 pending_approvals.pop(approval_id)

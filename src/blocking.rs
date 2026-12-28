@@ -220,6 +220,26 @@ impl Codex {
             .block_on(self.core.client.models_including_hidden(include_hidden))
     }
 
+    /// Install one nonblocking callback as described in [`AsyncCodex::observe`].
+    pub fn observe(&self, f: impl Fn(Option<&Notification>) + Send + Sync + 'static) -> Result<()> {
+        self.core.block_on(self.core.client.observe(f))
+    }
+
+    pub fn process_id(&self) -> Option<u32> {
+        self.core.block_on(self.core.client.process_id())
+    }
+
+    pub fn interrupt_turn(&self, thread: &str, turn: &str) -> Result<TurnInterruptResponse> {
+        self.core
+            .block_on(self.core.client.interrupt_turn(thread, turn))
+    }
+
+    /// For `Unsubscribed`, also wait for the matching `thread/closed`.
+    pub fn unsubscribe_thread(&self, thread: &str) -> Result<crate::ThreadUnsubscribeStatus> {
+        self.core
+            .block_on(self.core.client.unsubscribe_thread(thread))
+    }
+
     pub fn next_notification(&self) -> Result<Notification> {
         self.core.block_on(self.core.client.next_notification())
     }

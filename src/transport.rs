@@ -33,8 +33,33 @@ struct TurnState {
     routes: HashMap<u64, NotificationSender>,
 }
 
+type NotificationCallback = dyn Fn(Option<&Notification>) + Send + Sync;
+struct Observer(Mutex<Option<Box<NotificationCallback>>>);
+
+impl Observer {
+    fn notify(&self, frame: Option<&Notification>) {
+        // A writer failure may race a final frame. Never send a frame after EOF.
+        let mut callback = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(frame) = frame {
+            if let Some(send) = callback.as_ref() {
+                send(Some(frame));
+            }
+        } else if let Some(send) = callback.take() {
+            // The reader can be unwinding from a panic in this same callback.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| send(None)));
+        }
+    }
+}
+
+impl std::fmt::Debug for Observer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Observer")
+    }
+}
+
 #[derive(Debug)]
 struct Router {
+    observer: OnceLock<Option<Observer>>,
     responses: Mutex<HashMap<String, oneshot::Sender<Result<Value>>>>,
     turn_states: Mutex<HashMap<String, TurnState>>,
     turn_started: tokio::sync::Notify,
@@ -51,6 +76,7 @@ struct Router {
 impl Router {
     fn new(global_tx: NotificationSender) -> Self {
         Self {
+            observer: OnceLock::new(),
             responses: Mutex::new(HashMap::new()),
             turn_states: Mutex::new(HashMap::new()),
             turn_started: tokio::sync::Notify::new(),
@@ -233,6 +259,10 @@ impl Router {
     }
 
     fn route_notification(&self, notification: Notification) {
+        let observer = self.observer.get().and_then(Option::as_ref);
+        if let Some(observer) = observer {
+            observer.notify(Some(&notification));
+        }
         if let Some(login_id) = notification.login_id().map(str::to_owned) {
             let routes = self
                 .login_routes
@@ -268,7 +298,9 @@ impl Router {
             return;
         }
 
-        let _ = self.global_tx.send(Ok(notification));
+        if observer.is_none() {
+            let _ = self.global_tx.send(Ok(notification));
+        }
     }
 
     fn fail_all(&self, reason: &str) {
@@ -276,6 +308,9 @@ impl Router {
             return;
         }
         self.turn_started.notify_waiters();
+        if let Some(Some(observer)) = self.observer.get() {
+            observer.notify(None);
+        }
         let responses = std::mem::take(
             &mut *self
                 .responses
@@ -417,6 +452,24 @@ pub(crate) struct Transport {
 }
 
 impl Transport {
+    pub(crate) fn observe(&self, observer: Box<NotificationCallback>) -> Result<()> {
+        self.inner
+            .router
+            .observer
+            .set(Some(Observer(Mutex::new(Some(observer)))))
+            .map_err(|_| {
+                Error::InvalidConfiguration("Notification consumer already selected".into())
+            })?;
+        if let Some(error) = self.inner.router.failure() {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn pid(&self) -> Option<u32> {
+        self.inner.child.lock().await.as_ref()?.id()
+    }
+
     pub(crate) fn start(config: &CodexConfig) -> Result<Self> {
         let mut command = build_command(config)?;
         command
@@ -560,6 +613,11 @@ impl Transport {
     }
 
     pub(crate) async fn next_global_notification(&self) -> Result<Notification> {
+        if self.inner.router.observer.get_or_init(|| None).is_some() {
+            return Err(Error::InvalidConfiguration(
+                "An observer owns notifications".into(),
+            ));
+        }
         let mut notifications = self.inner.global_rx.lock().await;
         if notifications.is_empty() {
             if let Some(failure) = self.inner.router.failure() {
@@ -680,12 +738,28 @@ struct PendingApprovals {
 }
 
 impl PendingApprovals {
-    fn start(&mut self, handler: AsyncApprovalHandler, id: Value, method: String, params: Value) {
-        let task = self.tasks.spawn(async move {
-            let request = ApprovalRequest::decode(&method, params)
-                .map_err(|error| JsonRpcError::new(-32602, error.to_string(), None))?;
-            handler(request).await?.encode(&method)
-        });
+    fn start(
+        &mut self,
+        handler: AsyncApprovalHandler,
+        id: Value,
+        method: String,
+        params: Value,
+        ordered: bool,
+    ) {
+        // Observers reserve the route in wire order. The decision always runs off the reader.
+        let request = ApprovalRequest::decode(&method, params)
+            .map_err(|error| JsonRpcError::new(-32602, error.to_string(), None));
+        let task = if ordered {
+            let response = request.and_then(|r| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(r)))
+                    .map_err(|_| JsonRpcError::new(-32603, "approval handler stopped".into(), None))
+            });
+            self.tasks
+                .spawn(async move { response?.await?.encode(&method) })
+        } else {
+            self.tasks
+                .spawn(async move { handler(request?).await?.encode(&method) })
+        };
         self.requests.insert(task.id(), (id, task));
     }
 
@@ -802,6 +876,7 @@ async fn reader_loop(
                         id.clone(),
                         method.to_owned(),
                         message.get("params").cloned().unwrap_or(Value::Null),
+                        matches!(router.observer.get(), Some(Some(_))),
                     );
                     continue;
                 }
@@ -1019,6 +1094,22 @@ mod tests {
         router.route_response(json!({"result":true}).as_object().unwrap());
         router.route_response(json!({"id":"unknown","result":true}).as_object().unwrap());
         router.discard_response("unknown");
+    }
+
+    #[test]
+    fn writer_failure_finishes_the_observer_before_late_frames() {
+        let (router, _) = router();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let callback = move |n: Option<&Notification>| tx.send(n.is_some()).unwrap();
+        let observer = Observer(Mutex::new(Some(Box::new(callback))));
+        router.observer.set(Some(observer)).unwrap();
+        router.route_notification(Notification::from_wire("first".into(), Value::Null));
+        router.fail_all("writer failed");
+        router.route_notification(Notification::from_wire("late".into(), Value::Null));
+        router.fail_all("reader stopped");
+        assert!(rx.try_recv().unwrap());
+        assert!(!rx.try_recv().unwrap());
+        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]

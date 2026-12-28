@@ -836,6 +836,18 @@ pub struct ThreadReadResponse {
     pub thread: ThreadData,
 }
 
+/// Whether removing this client's subscription requires waiting for `thread/closed`.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThreadUnsubscribeStatus {
+    /// Subscription removed. Wait for the matching closure before releasing a writer.
+    Unsubscribed,
+    /// The server has no loaded thread with this ID.
+    NotLoaded,
+    /// This client has no subscription to the thread.
+    NotSubscribed,
+}
+
 macro_rules! empty_response {
     ($($name:ident),+ $(,)?) => {
         $(

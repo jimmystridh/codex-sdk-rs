@@ -49,6 +49,29 @@ omits the turn ID from its acknowledgement, so avoid concurrent starts on
 the same thread. This extension waits up to 30 seconds for `turn/started`.
 The original `compact()` still returns after the acknowledgement.
 
+## Notification routing
+
+On each connection, choose one global consumer. Use `next_notification()`
+for unclaimed events or install `observe()` once for all future notifications,
+including events with thread and turn IDs. Combining the two returns a
+configuration error. The observer sees frames before routing to ordinary turn
+and login streams. It does not replay earlier events. A final `None` signals
+transport shutdown.
+
+The observer runs on the reader. In this mode the async approval handler
+also constructs its future on the reader, in wire order, so it can register
+the request before the next notification. Keep both callbacks short, avoid
+re-entering the client, and put decision waits inside the future. Normal
+withdrawal and cancellation behavior still applies.
+
+Use `interrupt_turn(thread_id, turn_id)` to target a child with no local
+turn handle. Before calling `unsubscribe_thread(thread_id)`, register a
+listener for the matching `thread/closed` event. It can arrive before the
+response. Wait for it on `ThreadUnsubscribeStatus::Unsubscribed`.
+`NotLoaded` and `NotSubscribed` require no wait. Unknown statuses return
+an error. Other subscriptions stay open. For diagnostics, `process_id()`
+returns the connected server PID without launching a process.
+
 ## Interactive approvals (Rust extension)
 
 The pinned Python [public approval modes](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/sdk/python/src/openai_codex/_approval_mode.py)

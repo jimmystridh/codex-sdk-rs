@@ -1086,25 +1086,38 @@ async fn typed_requests_preserve_wire_fields_and_encode_method_specific_results(
 
 #[tokio::test]
 async fn async_handler_failures_are_scoped_to_the_request() {
+    for observe in [false, true] {
+        check_approval_failures(observe).await;
+    }
+}
+
+async fn check_approval_failures(observe: bool) {
     let runtime = MockRuntime::new();
     let config = runtime
         .config
         .clone()
-        .with_async_approval_handler(|request| async {
-            match request {
+        .with_async_approval_handler(|request| {
+            if matches!(&request, ApprovalRequest::Other { method, .. } if method == "test/construct") {
+                panic!("before future creation");
+            }
+            async move { match request {
                 ApprovalRequest::Other { method, .. } if method == "test/panic" => panic!("test"),
                 ApprovalRequest::Other { method, .. } if method == "test/error" => {
                     Err(Error::InvalidConfiguration("UI closed".into()))
                 }
                 _ => Ok(ApprovalResponse::Decline),
-            }
+            }}
         });
     let codex = AsyncCodex::connect(config).await.unwrap();
+    if observe {
+        codex.observe(|_| {}).await.unwrap();
+    }
     let thread = codex
         .thread_start_with(&supervised_options())
         .await
         .unwrap();
     for (method, code) in [
+        ("test/construct", -32603),
         ("test/error", -32603),
         ("test/panic", -32603),
         ("item/fileChange/requestApproval", -32602),
@@ -1123,4 +1136,153 @@ async fn async_handler_failures_are_scoped_to_the_request() {
         assert!(response.get("result").is_none());
     }
     codex.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn observe_late_child_after_parent_stream_ends_and_unload_one_thread() {
+    use codex_sdk_rs::ThreadUnsubscribeStatus;
+    let runtime = MockRuntime::new();
+    let client = AsyncCodex::new(runtime.config.clone());
+    assert_eq!(client.process_id().await, None);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    client
+        .observe(move |event| {
+            let _ = tx.send(event.map(|e| {
+                (
+                    e.method.clone(),
+                    e.thread_id().map(String::from),
+                    e.turn_id().map(String::from),
+                )
+            }));
+        })
+        .await
+        .unwrap();
+    let pid = client.process_id().await.unwrap();
+    assert!(client.observe(|_| {}).await.is_err());
+    assert!(client.next_notification().await.is_err());
+    let parent = client.thread_start().await.unwrap();
+    let sibling = client.thread_start().await.unwrap();
+    let response = bounded(parent.run("review")).await.unwrap();
+    assert_eq!(response.status, TurnStatus::Completed);
+    client.interrupt_turn("child", "child-turn").await.unwrap();
+    assert_eq!(
+        client.unsubscribe_thread(&parent.id).await.unwrap(),
+        ThreadUnsubscribeStatus::Unsubscribed
+    );
+    assert_eq!(
+        client.unsubscribe_thread("missing").await.unwrap(),
+        ThreadUnsubscribeStatus::NotLoaded
+    );
+    assert_eq!(
+        client.unsubscribe_thread("other").await.unwrap(),
+        ThreadUnsubscribeStatus::NotSubscribed
+    );
+    assert!(client.unsubscribe_thread("future").await.is_err());
+    assert_eq!(
+        bounded(sibling.run("follow-up")).await.unwrap().status,
+        TurnStatus::Completed
+    );
+    assert_eq!(client.process_id().await, Some(pid));
+    client.close().await.unwrap();
+    assert_eq!(client.process_id().await, None);
+    let mut completed = vec![];
+    let mut closed = vec![];
+    while let Some((method, thread, turn)) = bounded(rx.recv()).await.unwrap() {
+        if method == "turn/completed" {
+            completed.push((thread.unwrap(), turn.unwrap()));
+        } else if method == "thread/closed" {
+            closed.push(thread.unwrap());
+        }
+    }
+    assert_eq!(
+        completed,
+        vec![
+            (parent.id.clone(), "turn-1".to_owned()),
+            ("child".to_owned(), "child-turn".to_owned()),
+            (sibling.id, "turn-2".to_owned())
+        ]
+    );
+    assert_eq!(closed, vec![parent.id]);
+    assert!(rx.try_recv().is_err());
+    let input = runtime.messages();
+    let interrupt = input
+        .iter()
+        .find(|m| m["method"] == "turn/interrupt")
+        .unwrap();
+    assert_eq!(
+        interrupt["params"],
+        json!({"threadId":"child","turnId":"child-turn"})
+    );
+}
+
+#[cfg(feature = "blocking")]
+#[test]
+fn blocking_observer_sees_closure_and_global_readers_keep_the_queue() {
+    let runtime = MockRuntime::new();
+    let codex = Codex::new(runtime.config.clone()).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    codex
+        .observe(move |n| {
+            let _ = tx.send(n.map(|e| e.method.clone()));
+        })
+        .unwrap();
+    assert!(codex.process_id().is_some());
+    codex.interrupt_turn("child", "owned").unwrap();
+    codex.unsubscribe_thread("child").unwrap();
+    codex.close().unwrap();
+    let mut events = vec![];
+    while let Some(event) = rx.recv_timeout(Duration::from_secs(3)).unwrap() {
+        if event != "warning" {
+            events.push(event);
+        }
+    }
+    assert_eq!(events, vec!["turn/completed", "thread/closed"]);
+    let client = Codex::new(runtime.config.clone()).unwrap();
+    client.unsubscribe_thread("child").unwrap();
+    assert_eq!(client.next_notification().unwrap().method, "warning");
+    assert_eq!(client.next_notification().unwrap().method, "thread/closed");
+    assert!(client.observe(|_| {}).is_err());
+    client.close().unwrap();
+}
+
+#[tokio::test]
+async fn observer_sees_approval_registration_before_later_frames() {
+    let runtime = MockRuntime::new();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let decisions = tx.clone();
+    let (answer, wait) = tokio::sync::oneshot::channel();
+    let wait = std::sync::Mutex::new(Some(wait));
+    let config = runtime
+        .config
+        .clone()
+        .with_async_approval_handler(move |_| {
+            decisions.send("request").unwrap();
+            let decision = wait.lock().unwrap().take().unwrap();
+            async move { Ok(decision.await.unwrap()) }
+        });
+    let client = AsyncCodex::connect(config).await.unwrap();
+    client
+        .observe(move |event| {
+            if event.is_some_and(|n| n.method == "test/after-request") {
+                tx.send("marker").unwrap();
+            }
+        })
+        .await
+        .unwrap();
+    let thread = client
+        .thread_start_with(&supervised_options())
+        .await
+        .unwrap();
+    let request = json!({"method":"item/commandExecution/requestApproval","id":"ordered",
+        "params":{"command":"true","itemId":"command"}});
+    let turn = tokio::spawn(async move { thread.run(format!("request:{request}")).await });
+    assert_eq!(bounded(rx.recv()).await.unwrap(), "request");
+    assert_eq!(bounded(rx.recv()).await.unwrap(), "marker");
+    assert!(!turn.is_finished());
+    answer.send(ApprovalResponse::Decline).unwrap();
+    assert_eq!(
+        bounded(turn).await.unwrap().unwrap().status,
+        TurnStatus::Completed
+    );
+    client.close().await.unwrap();
 }

@@ -182,6 +182,15 @@ omits the turn ID from its acknowledgement, so avoid concurrent starts on
 the same thread. This extension waits up to 30 seconds for `turn/started`.
 The original `compact()` still returns after the acknowledgement.
 
+## Background turns
+
+A parent turn can finish before its children. Call `observe` on either client
+before starting work to receive subsequent notifications in wire order, even
+after a turn stream ends. The callback receives `None` when the transport
+closes. Forward events to your own queue and return immediately. See
+[notification routing](COMPATIBILITY.md#notification-routing) for approval
+ordering and how to release one thread on a shared server.
+
 ## Interactive approvals (Rust extension)
 
 The default follows the pinned Python SDK. New threads use Codex auto review.
